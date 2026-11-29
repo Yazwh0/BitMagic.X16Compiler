@@ -42,6 +42,47 @@ internal class CommandParser
         return this;
     }
 
+    /// <summary>
+    /// A verb whose one parameter is an expression, eg '.pad 64 - 15': everything up to a comment is
+    /// the value, spaces and commas included. It can be given by name too, eg '.pad size = 4 * 4'.
+    /// </summary>
+    public CommandParser WithExpression(string verb, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, string name)
+    {
+        _parameterNames[verb] = [name];
+        _lineProcessor.Add(verb, (p, s, r) => ProcessExpression(r, p, s, action, name));
+        return this;
+    }
+
+    private static void ProcessExpression(string rawParams, SourceFilePosition source, CompileState state, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, string name)
+    {
+        var value = WithoutComment(rawParams ?? "").Trim();
+
+        var named = Regex.Match(value, $@"^{Regex.Escape(name)}\s*[=:]\s*(.*)$");
+        if (named.Success)
+            value = named.Groups[1].Value.Trim();
+
+        var parameters = new Dictionary<string, string>();
+        if (value.Length != 0)
+            parameters[name] = value;
+
+        action(parameters, state, source);
+    }
+
+    /// <summary>The text before a ';' or '//' comment that isn't in quotes.</summary>
+    private static string WithoutComment(string text)
+    {
+        var inQuotes = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '"')
+                inQuotes = !inQuotes;
+            else if (!inQuotes && (c == ';' || (c == '/' && i + 1 < text.Length && text[i + 1] == '/')))
+                return text[..i];
+        }
+        return text;
+    }
+
     /// <param name="allowVisibility">The verb takes `public` or `private` as its first word, passed on as dict["visibility"].</param>
     public CommandParser WithAssignment(string verb, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, bool hasType, bool allowVisibility = false)
     {

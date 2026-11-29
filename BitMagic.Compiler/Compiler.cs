@@ -647,28 +647,30 @@ public class Compiler
                     dataline.WriteToConsole(_logger);
 
             }, true, allowVisibility: true)
-            .WithParameters(".org", (dict, state, source) =>
+            .WithExpression(".org", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
                 if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
                     return;
 
-                var padto = NumberParameter(".org", dict, "address", source);
+                var padto = ExpressionParameter(".org", dict, "address", state, source);
                 if (padto < state.Segment.Address)
                     throw new GeneralCompilerException(source, $"pad with destination of ${padto:X4}, but segment address is already ${state.Segment.Address:X4}");
 
                 state.Segment.Address = padto;
-            }, new[] { "address" })
-            .WithParameters(".pad", (dict, state, source) =>
+            }, "address")
+            .WithExpression(".pad", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
                 if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
                     return;
 
-                var size = NumberParameter(".pad", dict, "size", source);
+                var size = ExpressionParameter(".pad", dict, "size", state, source);
+                if (size < 0)
+                    throw new GeneralCompilerException(source, $"'.pad' size is {size}, it can't be negative.");
 
                 state.Segment.Address += size;
-            }, new[] { "size" })
+            }, "size")
             .WithAssignment(".padvar", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
@@ -763,13 +765,13 @@ public class Compiler
 
                 state.Segment.Address += size * length;
             }, true, allowVisibility: true)
-            .WithParameters(".align", (dict, state, source) =>
+            .WithExpression(".align", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
                 if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
                     return;
 
-                var boundry = NumberParameter(".align", dict, "boundary", source);
+                var boundry = ExpressionParameter(".align", dict, "boundary", state, source);
 
                 if (boundry == 0)
                     return;
@@ -778,7 +780,7 @@ public class Compiler
                 {
                     state.Segment.Address++;
                 }
-            }, new[] { "boundary" })
+            }, "boundary")
             //.WithParameters(".insertfile", (dict, state, source) =>
             //{
             //    var t = CompileFile(dict["filename"], state, null, source);
@@ -1514,6 +1516,42 @@ public class Compiler
         }
 
         throw new CompilerCannotParseVerbParameters(source, message);
+    }
+
+    /// <summary>
+    /// A directive's parameter that's an expression that moves the segment address, eg '.pad'. It
+    /// has to be known where it's used: a number, or constants defined above it.
+    /// </summary>
+    private static int ExpressionParameter(string verb, IDictionary<string, string> dict, string name, CompileState state, SourceFilePosition source)
+    {
+        if (!dict.TryGetValue(name, out var value))
+            throw new CompilerCannotParseVerbParameters(source, $"'{verb}' needs {name}.");
+
+        if (TryParseNumber(value, out var number))
+            return number;
+
+        var message = $"'{verb}' {name} must be a number, or a constant defined above it, but is '{value}'.";
+
+        int result;
+        bool requiresRecalc;
+        try
+        {
+            (result, requiresRecalc) = state.Evaluator.Evaluate(value, source, state.Procedure.Variables, state.Segment.Address, false);
+        }
+        catch (CompilerException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            throw new CompilerCannotParseVerbParameters(source, message);
+        }
+
+        // it changes where everything after it goes, so it can't wait for a later pass
+        if (requiresRecalc)
+            throw new CompilerCannotParseVerbParameters(source, message);
+
+        return result;
     }
 
     private static bool TryParseNumber(string value, out int result)
