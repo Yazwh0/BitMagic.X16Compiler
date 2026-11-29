@@ -103,7 +103,7 @@ public class Compiler
 
                 foreach (var proc in segment.DefaultProcedure)
                 {
-                    if (proc.Value.Data.Any())
+                    if (proc.Value.HasData)
                         throw new GeneralCompilerException(source, $"Cannot modify segment start address when it already has data. {segment.Name} Current: 0x{segment.StartAddress:X4} Requested: 0x{address:X4}");
 
                     if (proc.Value.Variables.Values.Any())
@@ -1236,7 +1236,7 @@ public class Compiler
             // main output
             if (string.IsNullOrWhiteSpace(filename))
             {
-                if (!segments.SelectMany(i => i.DefaultProcedure.Values).Any(i => i.Data.Any()))
+                if (!segments.SelectMany(i => i.DefaultProcedure.Values).Any(i => i.HasData))
                 {
                     continue;
                 }
@@ -1288,7 +1288,7 @@ public class Compiler
     {
         foreach (var segment in state.Segments.Values)
         {
-            foreach (var procName in segment.DefaultProcedure.Where(i => !i.Value.Data.Any()).Select(i => i.Key).ToArray())
+            foreach (var procName in segment.DefaultProcedure.Where(i => !i.Value.HasData).Select(i => i.Key).ToArray())
             {
                 segment.DefaultProcedure.Remove(procName);
             }

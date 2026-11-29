@@ -136,6 +136,12 @@ public class Procedure : IScope
 
     public IEnumerable<Procedure> Procedures => _procedures.Values;
 
+    /// <summary>
+    /// Whether this procedure, or one inside it, has any data. A segment's default procedure often has none of its
+    /// own when all the code is in .proc blocks, so checking Data alone misses it.
+    /// </summary>
+    public bool HasData => Data.Count > 0 || _procedures.Values.Any(p => p.HasData);
+
     IScope IScope.Parent => Parent;
     bool IScope.Anonymous => Anonymous;
 }
