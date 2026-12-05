@@ -106,8 +106,8 @@ public class CompileOptions
     public bool Rebuild { get; set; }
 
     [JsonProperty("binFolder", DefaultValueHandling = DefaultValueHandling.Ignore)]
-    [Description("Bin folder for the dlls.")]
-    public string BinFolder { get; set; } = "";
+    [Description("Folder for the built template assemblies and generated files, relative to the base path. bin if left out.")]
+    public string BinFolder { get; set; } = "bin";
 
     [JsonProperty("saveGeneratedBmasm", DefaultValueHandling = DefaultValueHandling.Ignore)]
     [Description("Save Generated BMASM files in the bin folder.")]
