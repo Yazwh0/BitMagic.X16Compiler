@@ -5,7 +5,15 @@ namespace BitMagic.Compiler;
 public enum DebugActionType
 {
     DebugLoad,
-    Exception
+    Exception,
+    CaptureVideo
+}
+
+public enum CaptureVideoCommand
+{
+    Start,  // start recording, to Filename or the launch config's path
+    Stop,   // finish the recording
+    Call    // on a routine's first line: record until that call returns
 }
 
 public interface IDebugAction
@@ -23,6 +31,8 @@ public class DebugActionManager
         Process(new DebugLoadAction() { Filename = filename, Address = address }, actionId);
     public uint CreateExceptionAction(uint? actionId, string exceptionMessage = "") =>
         Process(new ExceptionAction() { ExceptionMessage = exceptionMessage }, actionId);
+    public uint CreateCaptureVideoAction(uint? actionId, CaptureVideoCommand command, string filename) =>
+        Process(new CaptureVideoAction() { Command = command, Filename = filename }, actionId);
 
     private uint Process(IDebugAction action, uint? actionId)
     {
@@ -72,4 +82,11 @@ public class ExceptionAction : DebugActionBase
 {
     public string ExceptionMessage {get; internal set; }
     public override DebugActionType DebugActionType => DebugActionType.Exception;
+}
+
+public class CaptureVideoAction : DebugActionBase
+{
+    public CaptureVideoCommand Command { get; internal set; }
+    public string Filename { get; internal set; } // null to use the launch config's path
+    public override DebugActionType DebugActionType => DebugActionType.CaptureVideo;
 }
