@@ -936,6 +936,24 @@ public class Compiler
                 state.DebugActionId = _debugActionManager.CreateDebugLoadAction(state.DebugActionId, dict["filename"], address);
 
             }, new[] { "filename", "address" })
+            .WithParameters(".capturevideo", (dict, state, source) =>
+            {
+                // nothing is emitted: the debugger records the emulator's display and audio when the next line runs
+                if (state.ZpParse)
+                    return;
+
+                if (!dict.TryGetValue("action", out var action) || !action.All(char.IsLetter) || !Enum.TryParse<CaptureVideoCommand>(action, true, out var command) ||
+                    !Enum.IsDefined(command))
+                    throw new CompilerCannotParseVerbParameters(source, $".capturevideo needs start, stop or call{(action == null ? "" : $", not '{action}'")}.");
+
+                dict.TryGetValue("filename", out var filename);
+
+                if (command == CaptureVideoCommand.Stop && filename != null)
+                    throw new CompilerCannotParseVerbParameters(source, ".capturevideo stop doesn't take a filename, it finishes whichever recording is running.");
+
+                state.DebugActionId = _debugActionManager.CreateCaptureVideoAction(state.DebugActionId, command, filename);
+
+            }, new[] { "action", "filename" })
             ;
 
     public async Task<CompileResult> Compile()

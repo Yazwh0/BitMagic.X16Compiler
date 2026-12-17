@@ -52,8 +52,6 @@ public class CompileState
     public Procedure ProcedureAt(int lineNumber) =>
         lineNumber >= 0 && lineNumber < LineProcedures.Count ? LineProcedures[lineNumber] : null;
 
-    private uint Id { get; set; }
-
     public bool ZpParse { get; set; }
 
     public bool NoStop { get; set; }
@@ -71,10 +69,11 @@ public class CompileState
         Breakpoint = false;
         StopNext = false;
 
+        // the action's own id, so the debugger finds it in the DebugActionManager. That's shared by every compile in a
+        // session, so a counter of this compile's actions would point at another file's after the first.
         if (DebugActionId != null)
         {
-            var id = Id++;
-            toReturn |= (id << 8);
+            toReturn |= (DebugActionId.Value << 8);
             DebugActionId = null;
         }
 
@@ -91,6 +90,5 @@ public class CompileState
         Segments.Add(Segment.Name, Segment);
         Scope = ScopeFactory.GetScope($"Main");
         Procedure = Segment.GetDefaultProcedure(this);
-        Id = 1;
     }
 }
