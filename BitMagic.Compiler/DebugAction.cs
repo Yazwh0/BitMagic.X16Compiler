@@ -6,7 +6,8 @@ public enum DebugActionType
 {
     DebugLoad,
     Exception,
-    CaptureVideo
+    CaptureVideo,
+    Log
 }
 
 public enum CaptureVideoCommand
@@ -29,8 +30,10 @@ public class DebugActionManager
     private uint Id { get; set; } = 1;
     public uint CreateDebugLoadAction(uint? actionId, string filename, int address) =>
         Process(new DebugLoadAction() { Filename = filename, Address = address }, actionId);
-    public uint CreateExceptionAction(uint? actionId, string exceptionMessage = "") =>
-        Process(new ExceptionAction() { ExceptionMessage = exceptionMessage }, actionId);
+    public uint CreateExceptionAction(uint? actionId, DebugMessage message) =>
+        Process(new ExceptionAction() { Message = message }, actionId);
+    public uint CreateLogAction(uint? actionId, DebugMessage message) =>
+        Process(new LogAction() { Message = message }, actionId);
     public uint CreateCaptureVideoAction(uint? actionId, CaptureVideoCommand command, string filename) =>
         Process(new CaptureVideoAction() { Command = command, Filename = filename }, actionId);
 
@@ -80,9 +83,23 @@ public class DebugLoadAction : DebugActionBase
 
 public class ExceptionAction : DebugActionBase
 {
-    public string ExceptionMessage {get; internal set; }
+    public DebugMessage Message { get; internal set; } // null if it wasn't given one
     public override DebugActionType DebugActionType => DebugActionType.Exception;
 }
+
+public class LogAction : DebugActionBase
+{
+    public DebugMessage Message { get; internal set; }
+    public override DebugActionType DebugActionType => DebugActionType.Log;
+}
+
+/// <summary>
+/// What .log and .exception show, worked out by the debugger when the line is reached.
+/// </summary>
+/// <param name="Text">A message with {expressions} in it, as for a logpoint, or a single expression.</param>
+/// <param name="IsExpression">Text is an expression, shown with its value.</param>
+/// <param name="Variables">The names that can be seen from where the directive is.</param>
+public record DebugMessage(string Text, bool IsExpression, Variables Variables);
 
 public class CaptureVideoAction : DebugActionBase
 {

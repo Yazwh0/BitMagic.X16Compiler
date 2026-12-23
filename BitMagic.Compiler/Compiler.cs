@@ -885,15 +885,25 @@ public class Compiler
 
                 state.Breakpoint = true;
             })
-            .WithParameters(".exception", (_, state, _) =>
+            .WithExpression(".exception", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
                 if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
                     return;
 
+                state.DebugActionId = _debugActionManager.CreateExceptionAction(state.DebugActionId, MessageParameter(".exception", dict, state, source));
+            }, "message")
+            .WithExpression(".log", (dict, state, source) =>
+            {
+                // if we're parsing ZP segmentents only, jump out
+                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
+                    return;
 
-                state.DebugActionId = _debugActionManager.CreateExceptionAction(state.DebugActionId);
-            })
+                var message = MessageParameter(".log", dict, state, source) ??
+                    throw new CompilerCannotParseVerbParameters(source, "'.log' needs a message or an expression, eg '.log \"A is {CPU.A}\"' or '.log CPU.A'.");
+
+                state.DebugActionId = _debugActionManager.CreateLogAction(state.DebugActionId, message);
+            }, "message")
             .WithParameters(".nostop", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
@@ -1136,7 +1146,7 @@ public class Compiler
                     continue;
                 }
 
-                var idx = line.IndexOf(';');
+                var idx = CommentStart(line);
 
                 var thisLine = (idx == -1 ? line : line[..idx]).Trim();
 
@@ -1534,6 +1544,48 @@ public class Compiler
         }
 
         throw new CompilerCannotParseVerbParameters(source, message);
+    }
+
+    /// <summary>
+    /// Where a line's ';' comment starts, or -1. A ';' in a directive's quotes isn't one, eg '.log "a; b"'.
+    /// </summary>
+    private static int CommentStart(string line)
+    {
+        var first = line.IndexOf(';');
+
+        if (first == -1 || !line.TrimStart().StartsWith('.'))
+            return first;
+
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '"')
+                inQuotes = !inQuotes;
+            else if (line[i] == ';' && !inQuotes)
+                return i;
+        }
+
+        // a quote with no end, eg '.byte '"' ; quote'
+        return inQuotes ? first : -1;
+    }
+
+    /// <summary>
+    /// The message of a '.log' or '.exception': text in quotes, else an expression. Null if there isn't one.
+    /// </summary>
+    private static DebugMessage MessageParameter(string verb, IDictionary<string, string> dict, CompileState state, SourceFilePosition source)
+    {
+        if (!dict.TryGetValue("message", out var value))
+            return null;
+
+        // the quotes that aren't escaped
+        var quotes = Enumerable.Range(0, value.Length).Where(i => value[i] == '"' && (i == 0 || value[i - 1] != '\\')).ToArray();
+
+        if (quotes.Length % 2 != 0)
+            throw new CompilerCannotParseVerbParameters(source, $"'{verb}' message is missing a quote: {value}");
+
+        var isText = quotes.Length == 2 && quotes[0] == 0 && quotes[1] == value.Length - 1;
+
+        return new DebugMessage(isText ? value[1..^1] : value, !isText, state.Procedure.Variables);
     }
 
     /// <summary>
