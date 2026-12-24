@@ -1,4 +1,5 @@
-﻿using Newtonsoft.Json;
+﻿using BitMagic.Common;
+using Newtonsoft.Json;
 using System.Collections.Generic;
 
 namespace BitMagic.Compiler;
@@ -28,6 +29,14 @@ public class Segment
 
     [JsonProperty]
     public Dictionary<string, Procedure> DefaultProcedure { get; } = new Dictionary<string, Procedure>();
+
+    // where it was first defined, and with no address, the segment it carried on from: for the warning when a segment
+    // in a file of its own has no address (SegmentWithoutAddressWarning)
+    [JsonIgnore]
+    public SourceFilePosition Defined { get; set; }
+
+    [JsonIgnore]
+    public string ContinuedFrom { get; set; }
 
     public Segment(Variables globals, string name)
     {
