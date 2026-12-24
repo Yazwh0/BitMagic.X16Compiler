@@ -212,8 +212,8 @@ public class Line : IOutputData
     // of an address, or part of a number ($ff, 0x1f) or a character
     private static readonly Regex _operandNames = new(@"(?<![\w$%'""<>:.])(?<![<>]\(+)[A-Za-z_][\w:]*", RegexOptions.Compiled);
 
-    // The variables (.var, .padvar) an immediate operand uses as they are, so it's their address. Not constants
-    // (.const, or .constvar which is hidden in the variables), labels or the machine's names, which are often meant as
+    // The variables (.var, .padvar, and .constvar, a typed alias for a fixed address) an immediate operand uses as they
+    // are, so it's their address. Not constants (.const), labels or the machine's names, which are often meant as
     // numbers (eg DC_SEL_2).
     private IEnumerable<(string Name, IAsmVariable Variable)> ImmediateVariables(string operand)
     {
@@ -228,7 +228,7 @@ public class Line : IOutputData
     }
 
     private static bool IsVariable(IAsmVariable variable) =>
-        variable is AsmVariable { OperandLabel: false, HideInVariables: false, SourceFilePosition: not null } v &&
+        variable is AsmVariable { OperandLabel: false, SourceFilePosition: not null } v &&
         v.VariableDataType is not (VariableDataType.Constant or VariableDataType.ProcStart or VariableDataType.ProcEnd or
             VariableDataType.SegmentStart or VariableDataType.LabelPointer);
 
