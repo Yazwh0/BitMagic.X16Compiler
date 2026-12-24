@@ -2,9 +2,11 @@
 using BitMagic.Compiler.CodingSeb;
 using BitMagic.Compiler.Cpu;
 using BitMagic.Compiler.Exceptions;
+using BitMagic.Compiler.Warnings;
 using CodingSeb.ExpressionEvaluator;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace BitMagic.Compiler;
 
@@ -160,6 +162,11 @@ public class Line : IOutputData
                     }
 
                     SetData(i.AccessMode, compileResult.Data, labels);
+
+                    // once every name is known, which for most lines is the first pass: only lines that aren't get a final one
+                    if (!RequiresReval && i.AccessMode == AccessMode.Immediate)
+                        WarnImmediateVariables(thisParams);
+
                     return;
                 }
 
@@ -192,7 +199,49 @@ public class Line : IOutputData
         if (_expressionEvaluator is ExpressionEvaluator { HiddenReasons.Count: > 0 } hidden)
             throw new CannotCompileException(this, $"Cannot compile line '{_original}': {string.Join("; ", hidden.HiddenReasons)}.");
 
+        // a variable outside zero page as an immediate: its address doesn't fit in a byte
+        var (name, variable) = ImmediateVariables(thisParams).FirstOrDefault();
+        if (variable != null)
+            throw new CannotCompileException(this, $"'{name}' is a variable at ${variable.Value:X4}, so '{thisParams}' is its address, which doesn't fit in a byte. " +
+                $"Use '{_opCode.Code.ToLower()} {name}' for its value, or '#<{name}' for the address's low byte.");
+
         throw new CannotCompileException(this, $"Cannot compile line '{_original}'");
+    }
+
+    // The names in an operand, but not one after '<' or '>' (with brackets between, eg '<(name+4)'), which ask for part
+    // of an address, or part of a number ($ff, 0x1f) or a character
+    private static readonly Regex _operandNames = new(@"(?<![\w$%'""<>:.])(?<![<>]\(+)[A-Za-z_][\w:]*", RegexOptions.Compiled);
+
+    // The variables (.var, .padvar) an immediate operand uses as they are, so it's their address. Not constants
+    // (.const, or .constvar which is hidden in the variables), labels or the machine's names, which are often meant as
+    // numbers (eg DC_SEL_2).
+    private IEnumerable<(string Name, IAsmVariable Variable)> ImmediateVariables(string operand)
+    {
+        if (!operand.StartsWith('#'))
+            yield break;
+
+        foreach (Match match in _operandNames.Matches(operand[1..]))
+        {
+            if (Procedure.Variables.TryGetValue(match.Value, Source, out var variable) && IsVariable(variable))
+                yield return (match.Value, variable);
+        }
+    }
+
+    private static bool IsVariable(IAsmVariable variable) =>
+        variable is AsmVariable { OperandLabel: false, HideInVariables: false, SourceFilePosition: not null } v &&
+        v.VariableDataType is not (VariableDataType.Constant or VariableDataType.ProcStart or VariableDataType.ProcEnd or
+            VariableDataType.SegmentStart or VariableDataType.LabelPointer);
+
+    // a zero page variable as an immediate fits in a byte, so it builds: warn, once for the line and name
+    private void WarnImmediateVariables(string operand)
+    {
+        foreach (var (name, variable) in ImmediateVariables(operand))
+        {
+            if (_state.Warnings.OfType<ImmediateVariableWarning>().Any(w => w.Source.Name == Source.Name && w.Source.LineNumber == Source.LineNumber && w.Name == name))
+                continue;
+
+            _state.Warnings.Add(new ImmediateVariableWarning(Source, _opCode.Code.ToLower(), operand, name, variable.Value));
+        }
     }
 
     private static int ParameterBytes(ParameterSize size) => size switch
