@@ -88,7 +88,7 @@ public class Compiler
         }
         else
         {
-            segment = new Segment(state.Globals, dict["name"]);
+            segment = new Segment(state.Globals, dict["name"]) { Defined = source };
             newSegment = true;
         }
 
@@ -121,6 +121,7 @@ public class Compiler
             {
                 segment.Address = state.Segment.Address; // continue from the current segment
                 segment.StartAddress = segment.Address;
+                segment.ContinuedFrom = state.Segment.Name;
             }
         }
 
@@ -1072,6 +1073,18 @@ public class Compiler
 
     private void PostCompileWarnings(CompileState state)
     {
+        // a file of its own with no address on any of its segments: it's compiled for wherever the segment before it
+        // ended, so it only works loaded there. The main output is left out, it's loaded with its header.
+        foreach (var file in state.Segments.Values
+            .Where(s => !string.IsNullOrWhiteSpace(s.Filename) && !s.Filename.StartsWith(':') && s.Filename != _project.OutputFile.Filename)
+            .GroupBy(s => s.Filename))
+        {
+            if (file.Any(s => s.ExplicitAddress) || !file.SelectMany(s => s.DefaultProcedure.Values).Any(p => p.HasData))
+                continue;
+
+            state.Warnings.Add(new SegmentWithoutAddressWarning(file.OrderBy(s => s.StartAddress).First()));
+        }
+
         if (_project.CompileOptions.WarnOnBranchOverPage)
         {
             foreach (var proc in state.Segments.Values.SelectMany(p => p.DefaultProcedure.Values))
