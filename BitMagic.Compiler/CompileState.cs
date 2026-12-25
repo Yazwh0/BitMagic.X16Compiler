@@ -54,6 +54,15 @@ public class CompileState
 
     public bool ZpParse { get; set; }
 
+    // the struct being defined, between .struct and .endstruct
+    [JsonIgnore]
+    internal Compiler.StructInProgress Struct { get; set; }
+
+    // Structs defined outside zero page, seen in the ZP pass. That pass skips everything outside zero page, so
+    // can't put them in their scope, but a zero page variable may use one as its type.
+    [JsonIgnore]
+    internal Dictionary<string, StructDefinition> ZpPassStructs { get; } = new Dictionary<string, StructDefinition>();
+
     public bool NoStop { get; set; }
     public bool StopNext { get; set; }
     public bool Breakpoint { get; set; }

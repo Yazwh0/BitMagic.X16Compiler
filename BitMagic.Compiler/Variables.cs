@@ -357,7 +357,7 @@ public class Variables : IVariables
 
     public void SetValue(string name, int value, VariableDataType variableType, bool requiresReval, int length = 0, bool array = false,
         Func<bool, (int Value, bool RequiresReval)> evaluate = null, SourceFilePosition position = null,
-        Visibility visibility = Visibility.Public, bool operandLabel = false, bool hideInVariables = false)
+        Visibility visibility = Visibility.Public, bool operandLabel = false, bool hideInVariables = false, StructDefinition structDefinition = null)
     {
         name = name.Trim();
         CheckName(name, position);
@@ -373,7 +373,8 @@ public class Variables : IVariables
             SourceFilePosition = position,
             Visibility = visibility,
             OperandLabel = operandLabel,
-            HideInVariables = hideInVariables
+            HideInVariables = hideInVariables,
+            Struct = structDefinition
         };
 
         if (evaluate != null)

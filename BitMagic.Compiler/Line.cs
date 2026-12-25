@@ -1,4 +1,4 @@
-﻿using BitMagic.Common;
+using BitMagic.Common;
 using BitMagic.Compiler.CodingSeb;
 using BitMagic.Compiler.Cpu;
 using BitMagic.Compiler.Exceptions;
@@ -158,7 +158,7 @@ public class Line : IOutputData
                         if (_expressionEvaluator is ExpressionEvaluator { HiddenReasons.Count: > 0 } evaluator)
                             throw new CannotCompileException(this, $"{string.Join("; ", evaluator.HiddenReasons)}.");
 
-                        throw new CannotCompileException(this, $"Unknown label within '{_toParse}'");
+                        throw new CannotCompileException(this, $"Unknown label within '{_toParse}'{Compiler.StructPointerHint(Regex.Matches(_toParse, @"[\w:]+").Select(m => m.Value), Procedure.Variables)}");
                     }
 
                     SetData(i.AccessMode, compileResult.Data, labels);
