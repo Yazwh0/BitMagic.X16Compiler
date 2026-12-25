@@ -17,6 +17,7 @@ namespace BitMagic.Compiler
         private readonly CompileState _state;
         private static readonly Regex _relativeLabel = new Regex(@"(?<relative>[-+]*)(?<label>[\w\d_]*)", RegexOptions.Compiled);
         private SourceFilePosition _source;
+        private bool _final;
 
         public List<string> RequiresRevalNames = new();
 
@@ -37,6 +38,7 @@ namespace BitMagic.Compiler
         public (int Result, bool RequiresRecalc) Evaluate(string expression, SourceFilePosition source, IVariables variables, int address, bool final)
         {
             _source = source;
+            _final = final;
 
             // if the experssion is only relative moves, then append the default value
             if (expression.All(i => i == '+' || i == '-'))
@@ -159,6 +161,11 @@ namespace BitMagic.Compiler
             {
                 e.Value = result.Value;
                 _requiresReval |= result.RequiresReval;
+
+                // one of the machine's register struct names: the code may define the same name later, which wins, so
+                // only settle on it in the final pass
+                if (!_final && result is AsmVariable { FromMachine: true })
+                    _requiresReval = true;
                 //_requiresReval |= false;
             }
             else

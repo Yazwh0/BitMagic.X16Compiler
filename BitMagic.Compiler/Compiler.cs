@@ -326,6 +326,8 @@ public partial class Compiler
             // variables can use it.
             .WithParameters(".struct", (dict, state, source) => StartStruct(dict, state, source), new[] { "name" }, allowVisibility: true)
             .WithParameters(".endstruct", (dict, state, source) => EndStruct(state, source))
+            .WithParameters(".union", (dict, state, source) => StartUnion(state, source))
+            .WithParameters(".endunion", (dict, state, source) => EndUnion(state, source))
             .WithParameters(".entry", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
@@ -848,6 +850,28 @@ public partial class Compiler
         {
             state.Globals.SetValue(kv.Key, kv.Value.Value, kv.Value.VariableDataType, false, kv.Value.Length, kv.Value.Array);
         }
+
+        // structs over the hardware, eg VERA:CTRL. They only add names: the flat ones above are unchanged, and the
+        // code's own names hide them as they hide the flat ones.
+        if (_project.Machine is IMachineStructs machineStructs)
+        {
+            foreach (var (definition, instance, address) in machineStructs.Structs)
+            {
+                AddStructType(state.Globals, definition, Visibility.Public, null);
+                AddStructInstance(state.Globals, instance, new TypeInfo(VariableDataType.Struct, 1, false, definition), address,
+                    null, false, null, Visibility.Public, true);
+
+                foreach (var variable in state.Globals.Values
+                    .Where(i => IsUnder(i.Key, instance) || IsUnder(i.Key, definition.Name))
+                    .Select(i => i.Value)
+                    .OfType<AsmVariable>())
+                {
+                    variable.FromMachine = true;
+                }
+            }
+
+            static bool IsUnder(string name, string prefix) => name == prefix || name.StartsWith(prefix + ":");
+        }
     }
 
     private void DisplayVariables(Variables globals)
@@ -964,7 +988,7 @@ public partial class Compiler
                 if (state.Struct != null && !StructLine(thisLine))
                     throw new GeneralCompilerException(
                         new SourceFilePosition { LineNumber = lineNumber, Source = thisLine, Name = _project.Code.Name, SourceFile = _project.Code },
-                        $"Only '.padvar' fields can go in struct '{state.Struct.Definition.Name}', up to '.endstruct'.");
+                        $"Only '.padvar' fields (and '.union' groups of them) can go in struct '{state.Struct.Definition.Name}', up to '.endstruct'.");
 
                 var process = (state.ZpParse && state.Segment.StartAddress < 0x100) || (!state.ZpParse && state.Segment.StartAddress >= 0x100);
 

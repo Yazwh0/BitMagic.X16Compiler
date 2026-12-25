@@ -144,7 +144,7 @@ public partial class Compiler
 
     // the lines a struct can hold: fields, and its end
     private static bool StructLine(string line) =>
-        Regex.IsMatch(line, @"^\.(padvar|endstruct)(\s|$)", RegexOptions.IgnoreCase);
+        Regex.IsMatch(line, @"^\.(padvar|endstruct|union|endunion)(\s|$)", RegexOptions.IgnoreCase);
 
     // true when the ZP pass is skipping this line, as every directive does outside zero page
     private static bool SkippedByZpPass(CompileState state) => state.Segment.StartAddress >= 0x100 && state.ZpParse;
@@ -157,8 +157,12 @@ public partial class Compiler
 
     // A struct instance's name is also the start of its fields' names (`player:frame`), so it can't share a
     // name with a procedure, a scope or another instance or struct.
-    private static void CheckStructNameFree(string name, Variables variables, SourceFilePosition source, string what)
+    private static void CheckStructNameFree(string name, Variables variables, SourceFilePosition? source, string what)
     {
+        // the machine's own structs: set up again by each .machine, and the code's names are allowed to hide them
+        if (source == null)
+            return;
+
         if (variables.Values.TryGetValue(name, out var existing) && !SameLine(existing, source))
             throw new VariableException(source, name, $"{what} '{name}' is already defined.");
 
@@ -180,6 +184,42 @@ public partial class Compiler
         public required SourceFilePosition Source { get; init; }
         // false in the ZP pass outside zero page: the struct goes to CompileState.ZpPassStructs instead
         public required bool Register { get; init; }
+
+        // between .union and .endunion: where its fields start, and its number
+        public int? UnionStart { get; set; }
+        public int? UnionId { get; set; }
+        public int UnionFields { get; set; }
+        public SourceFilePosition? UnionSource { get; set; }
+        public int UnionCount { get; set; }
+    }
+
+    private static void StartUnion(CompileState state, SourceFilePosition source)
+    {
+        if (state.Struct == null)
+            throw new GeneralCompilerException(source, "'.union' can only go inside a '.struct'.");
+
+        var inProgress = state.Struct;
+        if (inProgress.UnionId != null)
+            throw new GeneralCompilerException(source, "A union can't go inside another union.");
+
+        inProgress.UnionStart = inProgress.Definition.Size;
+        inProgress.UnionId = inProgress.UnionCount++;
+        inProgress.UnionFields = 0;
+        inProgress.UnionSource = source;
+    }
+
+    private static void EndUnion(CompileState state, SourceFilePosition source)
+    {
+        var inProgress = state.Struct;
+        if (inProgress?.UnionId == null)
+            throw new GeneralCompilerException(source, "'.endunion' without a '.union'.");
+
+        if (inProgress.UnionFields == 0)
+            throw new GeneralCompilerException(inProgress.UnionSource!, "The union has no fields.");
+
+        // the struct carries on after the union's largest field, which Size already is
+        inProgress.UnionStart = null;
+        inProgress.UnionId = null;
     }
 
     private void StartStruct(IDictionary<string, string> dict, CompileState state, SourceFilePosition source)
@@ -240,10 +280,16 @@ public partial class Compiler
         if (type.Type == VariableDataType.ProcStart)
             throw new GeneralCompilerException(source, "A field can't be a 'proc'.");
 
+        // a union's fields all start where the union does
+        var inProgress = state.Struct;
+        if (inProgress.UnionId != null)
+            inProgress.UnionFields++;
+
         definition.Fields.Add(new StructField
         {
             Name = name,
-            Offset = definition.Size,
+            Offset = inProgress.UnionStart ?? definition.Size,
+            Union = inProgress.UnionId,
             VariableDataType = type.Type,
             Length = type.Length,
             Array = type.IsArray,
@@ -260,6 +306,9 @@ public partial class Compiler
         var definition = inProgress.Definition;
         state.Struct = null;
 
+        if (inProgress.UnionId != null)
+            throw new GeneralCompilerException(inProgress.UnionSource!, $"Union in struct '{definition.Name}' has no '.endunion'.");
+
         if (definition.Fields.Count == 0)
             throw new GeneralCompilerException(inProgress.Source, $"Struct '{definition.Name}' has no fields.");
 
@@ -269,27 +318,32 @@ public partial class Compiler
             return;
         }
 
-        var variables = state.Procedure.Variables;
-        var visibility = inProgress.Visibility;
-        var position = inProgress.Source;
+        AddStructType(state.Procedure.Variables, definition, inProgress.Visibility, inProgress.Source);
+    }
 
-        // the struct's name is its size, and marks it as a type
-        variables.Add(new AsmVariable
+    // The names a struct type defines: its own (its size, and the definition), Name:size and each field's offset.
+    private static void AddStructType(Variables variables, StructDefinition definition, Visibility visibility, SourceFilePosition? position)
+    {
+        AsmVariable Offset(string name, int value, bool type = false) => new()
         {
-            Name = definition.Name,
-            Value = definition.Size,
+            Name = name,
+            Value = value,
             VariableDataType = VariableDataType.Constant,
-            Struct = definition,
-            StructType = true,
+            Struct = type ? definition : null,
+            StructType = type,
+            StructOffset = true,
             SourceFilePosition = position,
             Visibility = visibility
-        });
+        };
 
-        variables.SetValue($"{definition.Name}:size", definition.Size, VariableDataType.Constant, false, position: position, visibility: visibility);
+        // the struct's name is its size, and marks it as a type
+        variables.Add(Offset(definition.Name, definition.Size, true));
+
+        variables.Add(Offset($"{definition.Name}:size", definition.Size));
 
         // each field's offset, nested structs' fields too: Sprite:pos:x
         foreach (var (path, offset) in FieldOffsets(definition, definition.Name, 0))
-            variables.SetValue(path, offset, VariableDataType.Constant, false, position: position, visibility: visibility);
+            variables.Add(Offset(path, offset));
     }
 
     private static IEnumerable<(string Path, int Offset)> FieldOffsets(StructDefinition definition, string prefix, int baseOffset)

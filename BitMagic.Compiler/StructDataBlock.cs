@@ -77,10 +77,17 @@ internal class StructDataBlock : IOutputData
 
     private void FillFields(StructDefinition definition, int offset, Queue<Item> queue)
     {
+        int? union = null;
+
         foreach (var field in definition.Fields)
         {
             if (queue.Count == 0)
                 return;
+
+            // a union's fields share the bytes, so only its first takes a value
+            if (field.Union != null && field.Union == union)
+                continue;
+            union = field.Union;
 
             var fieldOffset = offset + field.Offset;
 

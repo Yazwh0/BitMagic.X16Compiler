@@ -162,6 +162,11 @@ public class Variables : IVariables
                 matches.Add(kv);
         }
 
+        // The machine's register struct names (VERA:CTRL) are newer than code that matched a pattern without them, so
+        // they only count when nothing else does: 'App::CTRL' still finds the code's own CTRL.
+        if (matches.Any(i => i.Value is AsmVariable { FromMachine: true }) && matches.Any(i => i.Value is not AsmVariable { FromMachine: true }))
+            matches.RemoveAll(i => i.Value is AsmVariable { FromMachine: true });
+
         switch (matches.Count)
         {
             case 0:
@@ -267,7 +272,8 @@ public class Variables : IVariables
 
     public bool TryGetValue(int value, SourceFilePosition source, out IAsmVariable result)
     {
-        foreach (var i in _variables.Where(i => i.Value.Value == value && i.Value.VariableType == VariableType.CompileConstant))
+        // a struct's size and offsets are small numbers, not addresses
+        foreach (var i in _variables.Where(i => i.Value.Value == value && i.Value.VariableType == VariableType.CompileConstant && i.Value is not AsmVariable { StructOffset: true }))
         {
             result = i.Value;
             return true;
@@ -275,7 +281,7 @@ public class Variables : IVariables
 
         foreach (var child in _children.Where(i => i != null))
         {
-            foreach (var v in child.GetChildVariables(child.Namespace).Where(v => v.Value.Value == value))
+            foreach (var v in child.GetChildVariables(child.Namespace).Where(v => v.Value.Value == value && v.Value is not AsmVariable { StructOffset: true }))
             {
                 result = v.Value;
                 return true;
