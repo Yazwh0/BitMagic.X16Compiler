@@ -1735,7 +1735,8 @@ namespace CodingSeb.ExpressionEvaluator
 
                 if (otherBaseMatch.Groups["sign"].Success)
                 {
-                    string value = otherBaseMatch.Groups["value"].Value.Replace("_", "").Substring(skip);
+                    // the whole match less its sign: the value group only covers the 0x and 0b forms, not $ and %
+                    string value = otherBaseMatch.Value[otherBaseMatch.Groups["sign"].Length..].Replace("_", "").Substring(skip);
                     stack.Push(otherBaseMatch.Groups["sign"].Value.Equals("-") ? -Convert.ToInt32(value, baseValue) : Convert.ToInt32(value, baseValue));
                 }
                 else

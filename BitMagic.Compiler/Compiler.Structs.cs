@@ -263,8 +263,8 @@ public partial class Compiler
         if (!dict.TryGetValue("name", out var name) || string.IsNullOrWhiteSpace(name))
             throw new GeneralCompilerException(source, "A field needs a name, eg '.padvar byte frame'.");
 
-        if (name == "size")
-            throw new GeneralCompilerException(source, $"A field can't be called 'size', '{definition.Name}:size' is the struct's size.");
+        if (name == "structsize")
+            throw new GeneralCompilerException(source, $"A field can't be called 'structsize', '{definition.Name}:structsize' is the struct's size.");
 
         if (Variables.ReservedNames.Contains(name))
             throw new GeneralCompilerException(source, $"'{name}' can't be used as a name.");
@@ -321,7 +321,7 @@ public partial class Compiler
         AddStructType(state.Procedure.Variables, definition, inProgress.Visibility, inProgress.Source);
     }
 
-    // The names a struct type defines: its own (its size, and the definition), Name:size and each field's offset.
+    // The names a struct type defines: its own (its size, and the definition), Name:structsize and each field's offset.
     private static void AddStructType(Variables variables, StructDefinition definition, Visibility visibility, SourceFilePosition? position)
     {
         AsmVariable Offset(string name, int value, bool type = false) => new()
@@ -339,7 +339,7 @@ public partial class Compiler
         // the struct's name is its size, and marks it as a type
         variables.Add(Offset(definition.Name, definition.Size, true));
 
-        variables.Add(Offset($"{definition.Name}:size", definition.Size));
+        variables.Add(Offset($"{definition.Name}:structsize", definition.Size));
 
         // each field's offset, nested structs' fields too: Sprite:pos:x
         foreach (var (path, offset) in FieldOffsets(definition, definition.Name, 0))
