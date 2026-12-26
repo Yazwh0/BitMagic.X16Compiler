@@ -6,7 +6,7 @@ using System.Linq;
 
 namespace BitMagic.Machines
 {
-    public class CommanderX16R39 : IMachine
+    public class CommanderX16R39 : IMachine, IMachineStructs
     {
         public string Name => "CommanderX16";
         public int Version => 39;
@@ -16,11 +16,85 @@ namespace BitMagic.Machines
         public IVariables Variables => _defaultVariables;
 
         public bool Initialised { get; private set; } = false;
+
+        // VERA:CTRL, VIA1:PRB and so on: the flat names below as structs, so they're grouped. Made from those names, so
+        // the two always agree; the flat names are unchanged.
+        private static readonly (StructDefinition Definition, string Instance, int Address)[] _structs =
+        {
+            (RegisterStruct("VeraRegisters", 0x9F20, 0x20, name => name), "VERA", 0x9F20),
+            (RegisterStruct("ViaRegisters", 0x9F00, 0x10, name => name.StartsWith("V_") ? name[2..] : null), "VIA1", 0x9F00),
+            (YmRegisters(), "YM", 0x9F40),
+            (KernalRegisters(), "KERNAL", 0x02)
+        };
+
+        // The YM2151's two ports. Only as a struct, there are no flat names for them.
+        private static StructDefinition YmRegisters()
+        {
+            var definition = new StructDefinition("YmRegisters");
+            definition.Fields.Add(new StructField { Name = "ADDRESS", Offset = 0, VariableDataType = VariableDataType.Byte });
+            definition.Fields.Add(new StructField { Name = "DATA", Offset = 1, VariableDataType = VariableDataType.Byte });
+            return definition;
+        }
+
+        // The kernal's sixteen 16 bit registers in zero page, r0 to r15 at $02, with their bytes as r0L and r0H.
+        private static StructDefinition KernalRegisters()
+        {
+            var definition = new StructDefinition("KernalRegisters");
+
+            for (var i = 0; i < 16; i++)
+            {
+                // each register and its two bytes overlap, so .var gives the register one value
+                definition.Fields.Add(new StructField { Name = $"r{i}", Offset = i * 2, VariableDataType = VariableDataType.Ushort, Union = i });
+                definition.Fields.Add(new StructField { Name = $"r{i}L", Offset = i * 2, VariableDataType = VariableDataType.Byte, Union = i });
+                definition.Fields.Add(new StructField { Name = $"r{i}H", Offset = i * 2 + 1, VariableDataType = VariableDataType.Byte, Union = i });
+            }
+
+            return definition;
+        }
+
+        public IEnumerable<(StructDefinition Definition, string Instance, int Address)> Structs => _structs;
+
+        // One byte field for each register from address, for length bytes. Where several names share an address (VERA's
+        // DCSEL banks, IRQLINE_L / SCANLINE_L) they're a union. fieldName gives the field's name for a flat name, or null
+        // to leave it out.
+        private static StructDefinition RegisterStruct(string name, int address, int length, Func<string, string?> fieldName)
+        {
+            var definition = new StructDefinition(name);
+            var union = 0;
+
+            for (var i = 0; i < length; i++)
+            {
+                var names = CommanderX16R39Defaults.Registers
+                    .Where(r => r.Value == address + i)
+                    .Select(r => fieldName(r.Key))
+                    .Where(n => n != null)
+                    .ToList();
+
+                if (names.Count == 0)
+                    throw new Exception($"No register name for ${address + i:X4} in {name}.");
+
+                int? thisUnion = names.Count > 1 ? union++ : null;
+
+                foreach (var field in names)
+                {
+                    definition.Fields.Add(new StructField
+                    {
+                        Name = field!,
+                        Offset = i,
+                        VariableDataType = VariableDataType.Byte,
+                        Union = thisUnion
+                    });
+                }
+            }
+
+            return definition;
+        }
     }
 
     internal class CommanderX16R39Defaults : IVariables
     {
-        private static Dictionary<string, IAsmVariable> _defaults = new Dictionary<string, int>
+        // name -> address or value
+        internal static readonly Dictionary<string, int> Registers = new Dictionary<string, int>
         {
             {"ADDRx_L", 0x9F20 },
             {"ADDRx_M", 0x9F21},
@@ -236,7 +310,9 @@ namespace BitMagic.Machines
             {"UNTLK", 0xFFAB},
             {"extapi", 0xFEAB }
 
-        }.ToDictionary(i => i.Key, i => (IAsmVariable)(new AsmVariable { Name = i.Key, Value = i.Value, VariableDataType = VariableDataType.Ushort }));
+        };
+
+        private static readonly Dictionary<string, IAsmVariable> _defaults = Registers.ToDictionary(i => i.Key, i => (IAsmVariable)(new AsmVariable { Name = i.Key, Value = i.Value, VariableDataType = VariableDataType.Ushort }));
 
         public IReadOnlyDictionary<string, IAsmVariable> Values => _defaults;
         public IList<IAsmVariable> AmbiguousVariables => Array.Empty<IAsmVariable>();

@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 
 namespace BitMagic.Compiler;
 
-public class Compiler
+public partial class Compiler
 {
     private readonly Project _project;
     private readonly Dictionary<string, ICpuOpCode> _opCodes = new Dictionary<string, ICpuOpCode>();
@@ -23,7 +23,6 @@ public class Compiler
     private readonly IEmulatorLogger _logger;
     private readonly DebugActionManager _debugActionManager;
     public static readonly string AnonymousLabel = "_";
-    private static Regex _variableType = new Regex("(?<typename>(?i:byte|sbyte|short|ushort|int|uint|long|ulong|string|proc|ptr))(\\[(?<size>\\d+)\\])?(?:\\s+(?<modifier>ptr))?", RegexOptions.Compiled);
 
     public Compiler(Project project, DebugActionManager debugActionManager, IEmulatorLogger logger)
     {
@@ -318,9 +317,17 @@ public class Compiler
 
                 var name = dict.ContainsKey("name") ? dict["name"] : $"UnnamedProc_{state.AnonCounter++}";
 
+                CheckProcNameFree(name, state.Procedure.Variables, source);
+
                 state.Procedure = state.Procedure.GetProcedure(name, state.Segment.Address, visibility, source);
 
             }, new[] { "name" }, allowVisibility: true)
+            // a struct's layout: .padvar fields up to .endstruct. Read in the ZP pass too, wherever it is, so zero page
+            // variables can use it.
+            .WithParameters(".struct", (dict, state, source) => StartStruct(dict, state, source), new[] { "name" }, allowVisibility: true)
+            .WithParameters(".endstruct", (dict, state, source) => EndStruct(state, source))
+            .WithParameters(".union", (dict, state, source) => StartUnion(state, source))
+            .WithParameters(".endunion", (dict, state, source) => EndUnion(state, source))
             .WithParameters(".entry", (dict, state, source) =>
             {
                 // if we're parsing ZP segmentents only, jump out
@@ -366,70 +373,19 @@ public class Compiler
             })
             .WithAssignment(".debugalias", (dict, state, source) =>
             {
+                if (state.Struct != null)
+                    throw new GeneralCompilerException(source, "A struct's fields are declared with '.padvar'.");
+
                 // if we're parsing ZP segmentents only, jump out
-                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
+                if (SkippedByZpPass(state))
                     return;
 
-                if (!dict.ContainsKey("type"))
-                    throw new UnknownDataTypeCompilerException(source, "Missing type");
+                var type = ParseType(dict, state, source, true);
 
-                var typenameResult = _variableType.Matches(dict["type"]);
-                if (typenameResult.Count == 0)
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
+                if (type.Type is VariableDataType.Struct or VariableDataType.StructPtr)
+                    throw new UnknownDataTypeCompilerException(source, "'.debugalias' can't take a struct type.");
 
-                var match = typenameResult.First();
-
-                var typename = match.Groups["typename"].Value;
-                var sizeString = match.Groups["size"].Value;
-                var ptr = match.Groups["modifier"].Value;
-
-                if (string.IsNullOrWhiteSpace(typename))
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                typename = typename.ToLower();
-
-                int size = 0;
-                bool isArray = !string.IsNullOrWhiteSpace(sizeString);
-                if (isArray && !int.TryParse(sizeString, out size))
-                {
-                    throw new GeneralCompilerException(source, $"Cannot parse {sizeString} into a int");
-                }
-
-                // add the variable pointing at the data
-                var name = dict["name"];
-                var variableType = (typename + ptr) switch
-                {
-                    "byte" => VariableDataType.Byte,
-                    "sbyte" => VariableDataType.Sbyte,
-                    "short" => VariableDataType.Short,
-                    "ushort" => VariableDataType.Ushort,
-                    "int" => VariableDataType.Int,
-                    "uint" => VariableDataType.Uint,
-                    "long" => VariableDataType.Long,
-                    "ulong" => VariableDataType.Ulong,
-                    "proc" => VariableDataType.ProcStart,
-                    "string" => !isArray ? VariableDataType.String : VariableDataType.FixedStrings,
-
-                    "ptr" => VariableDataType.Ptr,
-
-                    "byteptr" => VariableDataType.BytePtr,
-                    "sbyteptr" => VariableDataType.SbytePtr,
-                    "shortptr" => VariableDataType.ShortPtr,
-                    "ushortptr" => VariableDataType.UshortPtr,
-                    "intptr" => VariableDataType.IntPtr,
-                    "uintptr" => VariableDataType.UintPtr,
-                    "longptr" => VariableDataType.LongPtr,
-                    "ulongptr" => VariableDataType.UlongPtr,
-                    "stringptr" => !isArray ? VariableDataType.StringPtr : VariableDataType.FixedStringsPtr,
-                    _ => throw new UnknownDataTypeCompilerException(source, $"Unhandled type {typename}")
-                };
-
-                if (variableType == VariableDataType.FixedStrings)
-                    isArray = false;
-
-                size = size == 0 ? 1 : size;
-
-                state.Procedure.Variables.SetDebuggerValue(name, dict["value"], variableType, size, isArray);
+                state.Procedure.Variables.SetDebuggerValue(dict["name"], dict["value"], type.Type, type.Length, type.IsArray);
             }, true)
             .WithAssignment(".const", (dict, state, source) =>
             {
@@ -479,81 +435,20 @@ public class Compiler
             }, false, allowVisibility: true)
             .WithAssignment(".constvar", (dict, state, source) =>
             {
+                if (state.Struct != null)
+                    throw new GeneralCompilerException(source, "A struct's fields are declared with '.padvar'.");
+
                 // if we're parsing ZP segmentents only, jump out
-                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
+                if (SkippedByZpPass(state))
                     return;
 
-                if (!dict.ContainsKey("type"))
-                    throw new UnknownDataTypeCompilerException(source, "Missing type");
-
-                var typenameResult = _variableType.Matches(dict["type"]);
-                if (typenameResult.Count == 0)
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                var match = typenameResult.First();
-
-                var typename = match.Groups["typename"].Value;
-                var sizeString = match.Groups["size"].Value;
-                var ptr = match.Groups["modifier"].Value;
-
-                if (string.IsNullOrWhiteSpace(typename))
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                typename = typename.ToLower();
-
-                int size = 0;
-                bool isArray = !string.IsNullOrWhiteSpace(sizeString);
-                if (isArray && !int.TryParse(sizeString, out size))
-                {
-                    throw new GeneralCompilerException(source, $"Cannot parse {sizeString} into a int");
-                }
+                var type = ParseType(dict, state, source, true);
 
                 // find value
-                string value;
-                if (dict.ContainsKey("value"))
-                {
-                    value = dict["value"];
-                }
-                else
-                {
-                    value = "0";
-                }
+                var value = dict.TryGetValue("value", out var v) ? v : "0";
 
                 // add the variable pointing at the data
                 var name = dict["name"];
-                var variableType = (typename + ptr) switch
-                {
-                    "byte" => VariableDataType.Byte,
-                    "sbyte" => VariableDataType.Sbyte,
-                    "short" => VariableDataType.Short,
-                    "ushort" => VariableDataType.Ushort,
-                    "int" => VariableDataType.Int,
-                    "uint" => VariableDataType.Uint,
-                    "long" => VariableDataType.Long,
-                    "ulong" => VariableDataType.Ulong,
-                    "proc" => VariableDataType.ProcStart,
-                    "string" => !isArray ? VariableDataType.String : VariableDataType.FixedStrings,
-
-                    "ptr" => VariableDataType.Ptr,
-
-                    "byteptr" => VariableDataType.BytePtr,
-                    "sbyteptr" => VariableDataType.SbytePtr,
-                    "shortptr" => VariableDataType.ShortPtr,
-                    "ushortptr" => VariableDataType.UshortPtr,
-                    "intptr" => VariableDataType.IntPtr,
-                    "uintptr" => VariableDataType.UintPtr,
-                    "longptr" => VariableDataType.LongPtr,
-                    "ulongptr" => VariableDataType.UlongPtr,
-                    "stringptr" => !isArray ? VariableDataType.StringPtr : VariableDataType.FixedStringsPtr,
-                    _ => throw new UnknownDataTypeCompilerException(source, $"Unhandled type {typename}")
-                };
-
-
-                if (variableType == VariableDataType.FixedStrings)
-                    isArray = false;
-
-                size = size == 0 ? 1 : size;
-
                 var variables = state.Procedure.Variables;
                 var src = source;
 
@@ -561,85 +456,92 @@ public class Compiler
 
                 var (address, requiresReval) = eval(false);
 
-                state.Procedure.Variables.SetValue(name, address, variableType, requiresReval, size, isArray, evaluate: eval, position: source, visibility: TakeVisibility(dict, state), hideInVariables: true);
+                var visibility = TakeVisibility(dict, state);
+
+                // a struct laid over a fixed address, eg registers: '.constvar Vera VERA = $9F20'
+                if (type.Type == VariableDataType.Struct)
+                {
+                    AddStructInstance(variables, name, type, address, eval, requiresReval, source, visibility, true);
+                    return;
+                }
+
+                state.Procedure.Variables.SetValue(name, address, type.Type, requiresReval, type.Length, type.IsArray, evaluate: eval, position: source, visibility: visibility, hideInVariables: true, structDefinition: type.Struct);
+
+            }, true, allowVisibility: true)
+            // a typed name for an address in VRAM, eg '.vramvar SpriteAttr[128] sprites = $1FC00'. Nothing is reserved;
+            // the debugger reads VRAM for it, and an instruction can't use it, only its address in an expression.
+            .WithAssignment(".vramvar", (dict, state, source) =>
+            {
+                if (state.Struct != null)
+                    throw new GeneralCompilerException(source, "A struct's fields are declared with '.padvar'.");
+
+                // if we're parsing ZP segmentents only, jump out
+                if (SkippedByZpPass(state))
+                    return;
+
+                var type = ParseType(dict, state, source, true);
+
+                if (!dict.TryGetValue("value", out var value) || string.IsNullOrWhiteSpace(value))
+                    throw new GeneralCompilerException(source, $"'.vramvar' needs the address in VRAM, eg '.vramvar {dict["type"]} {dict["name"]} = $1FC00'.");
+
+                var name = dict["name"];
+                var variables = state.Procedure.Variables;
+                var src = source;
+
+                var eval = (bool final) => state.Evaluator.Evaluate(value, src, variables, -1, final);
+                var (address, requiresReval) = eval(false);
+
+                var visibility = TakeVisibility(dict, state);
+
+                if (type.Type == VariableDataType.Struct)
+                    AddStructInstance(variables, name, type, address, eval, requiresReval, source, visibility, false);
+                else
+                    variables.SetValue(name, address, type.Type, requiresReval, type.Length, type.IsArray, evaluate: eval, position: source, visibility: visibility, structDefinition: type.Struct);
+
+                foreach (var variable in variables.Values
+                    .Where(i => i.Key == name || i.Key.StartsWith(name + ":"))
+                    .Select(i => i.Value)
+                    .OfType<AsmVariable>())
+                {
+                    variable.Vram = true;
+                }
 
             }, true, allowVisibility: true)
             .WithAssignment(".var", (dict, state, source) =>
             {
+                if (state.Struct != null)
+                    throw new GeneralCompilerException(source, "A struct's fields are declared with '.padvar'. Give the values when you make one, '.var Name thing = 1, 2'.");
+
                 // if we're parsing ZP segmentents only, jump out
-                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
+                if (SkippedByZpPass(state))
                     return;
 
-                if (!dict.ContainsKey("type"))
-                    throw new UnknownDataTypeCompilerException(source, "Missing type");
+                var type = ParseType(dict, state, source, false);
+                var name = dict["name"];
+                var visibility = TakeVisibility(dict, state);
 
-                var typenameResult = _variableType.Matches(dict["type"]);
-                if (typenameResult.Count == 0)
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                var match = typenameResult.First();
-
-                var typename = match.Groups["typename"].Value;
-                var sizeString = match.Groups["size"].Value;
-                var ptr = match.Groups["modifier"].Value;
-
-                if (string.IsNullOrWhiteSpace(typename))
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                typename = typename.ToLower();
-
-                int size = 1;
-                bool isArray = !string.IsNullOrWhiteSpace(sizeString);
-                if (isArray && !int.TryParse(sizeString, out size))
+                if (type.Type == VariableDataType.Struct)
                 {
-                    throw new GeneralCompilerException(source, $"Cannot parse {sizeString} into a int");
+                    AddStructInstance(state.Procedure.Variables, name, type, state.Segment.Address, null, false, source, visibility, false);
+
+                    var block = new StructDataBlock(state.Segment.Address, source, type.Struct!, type.Length, type.IsArray, dict.TryGetValue("value", out var values) ? values : "", state.Procedure, state.Evaluator);
+                    block.ProcessParts(false);
+                    state.Segment.Address += block.Data.Length;
+
+                    state.Procedure.AddData(block);
+                    if (_project.CompileOptions.DisplayData)
+                        block.WriteToConsole(_logger);
+                    return;
                 }
 
                 // find value
-                string value;
-                if (dict.ContainsKey("value"))
-                {
-                    value = dict["value"];
-                }
-                else
-                    value = "0";
+                var value = dict.TryGetValue("value", out var v) ? v : "0";
 
                 // add the variable pointing at the data
-                var name = dict["name"];
-                var variableType = (typename + ptr) switch
-                {
-                    "byte" => VariableDataType.Byte,
-                    "sbyte" => VariableDataType.Sbyte,
-                    "short" => VariableDataType.Short,
-                    "ushort" => VariableDataType.Ushort,
-                    "int" => VariableDataType.Int,
-                    "uint" => VariableDataType.Uint,
-                    "long" => VariableDataType.Long,
-                    "ulong" => VariableDataType.Ulong,
-                    "string" => VariableDataType.FixedStrings,
-                    "proc" => VariableDataType.ProcStart,
-
-                    "ptr" => VariableDataType.Ptr,
-
-                    "byteptr" => VariableDataType.BytePtr,
-                    "sbyteptr" => VariableDataType.SbytePtr,
-                    "shortptr" => VariableDataType.ShortPtr,
-                    "ushortptr" => VariableDataType.UshortPtr,
-                    "intptr" => VariableDataType.IntPtr,
-                    "uintptr" => VariableDataType.UintPtr,
-                    "longptr" => VariableDataType.LongPtr,
-                    "ulongptr" => VariableDataType.UlongPtr,
-                    "stringptr" => !isArray ? VariableDataType.StringPtr : VariableDataType.FixedStringsPtr,
-                    _ => throw new UnknownDataTypeCompilerException(source, $"Unhandled type {typename}")
-                };
-
-                if (variableType == VariableDataType.FixedStrings)
-                    isArray = false;
-
-                state.Procedure.Variables.SetValue(name, state.Segment.Address, variableType, false, size, isArray, position: source, visibility: TakeVisibility(dict, state));
+                state.Procedure.Variables.SetValue(name, state.Segment.Address, type.Type, false, type.Length, type.IsArray, position: source, visibility: visibility, structDefinition: type.Struct);
 
                 // construct the data
-                var dataline = new DataBlock(state.Segment.Address, source, size, variableType, value, state.Procedure, state.Evaluator, false);
+                var dataline = new DataBlock(state.Segment.Address, source, type.Length, type.Type, value, state.Procedure, state.Evaluator, false);
                 dataline.ProcessParts(false);
                 state.Segment.Address += dataline.Data.Length;
 
@@ -674,97 +576,27 @@ public class Compiler
             }, "size")
             .WithAssignment(".padvar", (dict, state, source) =>
             {
-                // if we're parsing ZP segmentents only, jump out
-                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
-                    return;
-
-                if (!dict.ContainsKey("type"))
-                    throw new UnknownDataTypeCompilerException(source, "Missing type");
-
-                var typenameResult = _variableType.Matches(dict["type"]);
-                if (typenameResult.Count == 0)
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                var match = typenameResult.First();
-
-                var typename = match.Groups["typename"].Value;
-                var sizeString = match.Groups["size"].Value;
-                var ptr = match.Groups["modifier"].Value;
-
-                if (string.IsNullOrWhiteSpace(typename))
-                    throw new GeneralCompilerException(source, $"Cannot parse '{dict["type"]}' into a typename");
-
-                typename = typename.ToLower();
-
-                int size = 1;
-                var isArray = !string.IsNullOrWhiteSpace(sizeString);
-                if (isArray && !int.TryParse(sizeString, out size))
+                // inside .struct a .padvar is a field. Structs are read in the ZP pass too, wherever they are.
+                if (state.Struct != null)
                 {
-                    throw new GeneralCompilerException(source, $"Cannot parse {sizeString} into a int");
+                    AddStructField(dict, state, source);
+                    return;
                 }
 
-                // add the variable pointing at the data
+                // if we're parsing ZP segmentents only, jump out
+                if (SkippedByZpPass(state))
+                    return;
+
+                var type = ParseType(dict, state, source, false);
                 var name = dict["name"];
-                var variableType = (typename + ptr) switch
-                {
-                    "byte" => VariableDataType.Byte,
-                    "sbyte" => VariableDataType.Sbyte,
-                    "short" => VariableDataType.Short,
-                    "ushort" => VariableDataType.Ushort,
-                    "int" => VariableDataType.Int,
-                    "uint" => VariableDataType.Uint,
-                    "long" => VariableDataType.Long,
-                    "ulong" => VariableDataType.Ulong,
-                    "string" => VariableDataType.FixedStrings,
-                    "proc" => VariableDataType.ProcStart,
+                var visibility = TakeVisibility(dict, state);
 
-                    "ptr" => VariableDataType.Ptr,
+                if (type.Type == VariableDataType.Struct)
+                    AddStructInstance(state.Procedure.Variables, name, type, state.Segment.Address, null, false, source, visibility, false);
+                else
+                    state.Procedure.Variables.SetValue(name, state.Segment.Address, type.Type, false, type.Length, type.IsArray, position: source, visibility: visibility, structDefinition: type.Struct);
 
-                    "byteptr" => VariableDataType.BytePtr,
-                    "sbyteptr" => VariableDataType.SbytePtr,
-                    "shortptr" => VariableDataType.ShortPtr,
-                    "ushortptr" => VariableDataType.UshortPtr,
-                    "intptr" => VariableDataType.IntPtr,
-                    "uintptr" => VariableDataType.UintPtr,
-                    "longptr" => VariableDataType.LongPtr,
-                    "ulongptr" => VariableDataType.UlongPtr,
-                    "stringptr" => !isArray ? VariableDataType.StringPtr : VariableDataType.FixedStringsPtr,
-                    _ => throw new UnknownDataTypeCompilerException(source, $"Unhandled type {typename}")
-                };
-
-                if (variableType == VariableDataType.FixedStrings)
-                    isArray = false;
-
-                state.Procedure.Variables.SetValue(name, state.Segment.Address, variableType, false, size, isArray, position: source, visibility: TakeVisibility(dict, state));
-
-                var length = variableType switch
-                {
-                    VariableDataType.Byte => 1,
-                    VariableDataType.Sbyte => 1,
-                    VariableDataType.Short => 2,
-                    VariableDataType.Ushort => 2,
-                    VariableDataType.Int => 4,
-                    VariableDataType.Uint => 4,
-                    VariableDataType.Long => 8,
-                    VariableDataType.Ulong => 8,
-                    VariableDataType.FixedStrings => 1,
-                    VariableDataType.ProcStart => 2,
-
-                    VariableDataType.Ptr => 2,
-                    VariableDataType.BytePtr => 2,
-                    VariableDataType.SbytePtr => 2,
-                    VariableDataType.ShortPtr => 2,
-                    VariableDataType.UshortPtr => 2,
-                    VariableDataType.IntPtr => 2,
-                    VariableDataType.UintPtr => 2,
-                    VariableDataType.LongPtr => 2,
-                    VariableDataType.UlongPtr => 2,
-                    VariableDataType.StringPtr => 2,
-                    VariableDataType.FixedStringsPtr => 2,
-                    _ => throw new UnknownDataTypeCompilerException(source, $"Unhandled type {variableType}")
-                };
-
-                state.Segment.Address += size * length;
+                state.Segment.Address += type.Size;
             }, true, allowVisibility: true)
             .WithExpression(".align", (dict, state, source) =>
             {
@@ -1057,6 +889,28 @@ public class Compiler
         {
             state.Globals.SetValue(kv.Key, kv.Value.Value, kv.Value.VariableDataType, false, kv.Value.Length, kv.Value.Array);
         }
+
+        // structs over the hardware, eg VERA:CTRL. They only add names: the flat ones above are unchanged, and the
+        // code's own names hide them as they hide the flat ones.
+        if (_project.Machine is IMachineStructs machineStructs)
+        {
+            foreach (var (definition, instance, address) in machineStructs.Structs)
+            {
+                AddStructType(state.Globals, definition, Visibility.Public, null);
+                AddStructInstance(state.Globals, instance, new TypeInfo(VariableDataType.Struct, 1, false, definition), address,
+                    null, false, null, Visibility.Public, true);
+
+                foreach (var variable in state.Globals.Values
+                    .Where(i => IsUnder(i.Key, instance) || IsUnder(i.Key, definition.Name))
+                    .Select(i => i.Value)
+                    .OfType<AsmVariable>())
+                {
+                    variable.FromMachine = true;
+                }
+            }
+
+            static bool IsUnder(string name, string prefix) => name == prefix || name.StartsWith(prefix + ":");
+        }
     }
 
     private void DisplayVariables(Variables globals)
@@ -1169,6 +1023,12 @@ public class Compiler
                     continue;
                 }
 
+                // between .struct and .endstruct there's only fields
+                if (state.Struct != null && !StructLine(thisLine))
+                    throw new GeneralCompilerException(
+                        new SourceFilePosition { LineNumber = lineNumber, Source = thisLine, Name = _project.Code.Name, SourceFile = _project.Code },
+                        $"Only '.padvar' fields (and '.union' groups of them) can go in struct '{state.Struct.Definition.Name}', up to '.endstruct'.");
+
                 var process = (state.ZpParse && state.Segment.StartAddress < 0x100) || (!state.ZpParse && state.Segment.StartAddress >= 0x100);
 
                 var addAnonymous = thisLine.StartsWith(".:");   // special case it should do both command asm!;
@@ -1211,6 +1071,14 @@ public class Compiler
 
             if (!state.ZpParse)
                 state.LineProcedures.Add(state.Procedure);
+
+            if (state.Struct != null)
+            {
+                var open = state.Struct.Source;
+                var structName = state.Struct.Definition.Name;
+                state.Struct = null;
+                throw new GeneralCompilerException(open, $"Struct '{structName}' has no '.endstruct'.");
+            }
 
             if (state.ZpParse)
             {
@@ -1447,7 +1315,7 @@ public class Compiler
                 if (hidden is { Count: > 0 })
                     throw new UnknownSymbolException(line, $"{string.Join("; ", hidden)}.");
 
-                throw new UnknownSymbolException(line, $"Unknown name {string.Join(", ", line.RequiresRevalNames.Select(i => $"'{i}'"))}");
+                throw new UnknownSymbolException(line, $"Unknown name {string.Join(", ", line.RequiresRevalNames.Select(i => $"'{i}'"))}{StructPointerHint(line.RequiresRevalNames, proc.Variables)}");
             }
 
             if (line.RequiresReval)

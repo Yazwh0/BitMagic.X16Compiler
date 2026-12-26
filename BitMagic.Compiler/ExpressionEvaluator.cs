@@ -17,6 +17,7 @@ namespace BitMagic.Compiler
         private readonly CompileState _state;
         private static readonly Regex _relativeLabel = new Regex(@"(?<relative>[-+]*)(?<label>[\w\d_]*)", RegexOptions.Compiled);
         private SourceFilePosition _source;
+        private bool _final;
 
         public List<string> RequiresRevalNames = new();
 
@@ -34,16 +35,27 @@ namespace BitMagic.Compiler
         public IVariables Variables => _variables;
 
         // not thread safe!!!
+        // '-1', '+$10', '-%101', '-(a+b)': the signs are followed by a number or a bracket, not a label's name
+        private static bool SignedNumber(string expression)
+        {
+            var i = 0;
+            while (i < expression.Length && expression[i] is '-' or '+')
+                i++;
+
+            return i < expression.Length && (char.IsDigit(expression[i]) || expression[i] is '$' or '%' or '(');
+        }
+
         public (int Result, bool RequiresRecalc) Evaluate(string expression, SourceFilePosition source, IVariables variables, int address, bool final)
         {
             _source = source;
+            _final = final;
 
             // if the experssion is only relative moves, then append the default value
             if (expression.All(i => i == '+' || i == '-'))
                 expression += Compiler.AnonymousLabel;
 
-            // first check its not a relative label
-            if (expression[0] is '-' or '+')
+            // first check its not a relative label. A number after the sign is a negative (or positive) number, eg -1, -$10.
+            if (expression[0] is '-' or '+' && !SignedNumber(expression))
             {
                 var match = _relativeLabel.Match(expression);
 
@@ -159,6 +171,11 @@ namespace BitMagic.Compiler
             {
                 e.Value = result.Value;
                 _requiresReval |= result.RequiresReval;
+
+                // one of the machine's register struct names: the code may define the same name later, which wins, so
+                // only settle on it in the final pass
+                if (!_final && result is AsmVariable { FromMachine: true })
+                    _requiresReval = true;
                 //_requiresReval |= false;
             }
             else
