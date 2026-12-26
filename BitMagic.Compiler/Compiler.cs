@@ -468,6 +468,45 @@ public partial class Compiler
                 state.Procedure.Variables.SetValue(name, address, type.Type, requiresReval, type.Length, type.IsArray, evaluate: eval, position: source, visibility: visibility, hideInVariables: true, structDefinition: type.Struct);
 
             }, true, allowVisibility: true)
+            // a typed name for an address in VRAM, eg '.vramvar SpriteAttr[128] sprites = $1FC00'. Nothing is reserved;
+            // the debugger reads VRAM for it, and an instruction can't use it, only its address in an expression.
+            .WithAssignment(".vramvar", (dict, state, source) =>
+            {
+                if (state.Struct != null)
+                    throw new GeneralCompilerException(source, "A struct's fields are declared with '.padvar'.");
+
+                // if we're parsing ZP segmentents only, jump out
+                if (SkippedByZpPass(state))
+                    return;
+
+                var type = ParseType(dict, state, source, true);
+
+                if (!dict.TryGetValue("value", out var value) || string.IsNullOrWhiteSpace(value))
+                    throw new GeneralCompilerException(source, $"'.vramvar' needs the address in VRAM, eg '.vramvar {dict["type"]} {dict["name"]} = $1FC00'.");
+
+                var name = dict["name"];
+                var variables = state.Procedure.Variables;
+                var src = source;
+
+                var eval = (bool final) => state.Evaluator.Evaluate(value, src, variables, -1, final);
+                var (address, requiresReval) = eval(false);
+
+                var visibility = TakeVisibility(dict, state);
+
+                if (type.Type == VariableDataType.Struct)
+                    AddStructInstance(variables, name, type, address, eval, requiresReval, source, visibility, false);
+                else
+                    variables.SetValue(name, address, type.Type, requiresReval, type.Length, type.IsArray, evaluate: eval, position: source, visibility: visibility, structDefinition: type.Struct);
+
+                foreach (var variable in variables.Values
+                    .Where(i => i.Key == name || i.Key.StartsWith(name + ":"))
+                    .Select(i => i.Value)
+                    .OfType<AsmVariable>())
+                {
+                    variable.Vram = true;
+                }
+
+            }, true, allowVisibility: true)
             .WithAssignment(".var", (dict, state, source) =>
             {
                 if (state.Struct != null)

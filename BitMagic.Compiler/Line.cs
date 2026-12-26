@@ -163,6 +163,9 @@ public class Line : IOutputData
 
                     SetData(i.AccessMode, compileResult.Data, labels);
 
+                    if (!RequiresReval)
+                        CheckVram(thisParams, i.AccessMode);
+
                     // once every name is known, which for most lines is the first pass: only lines that aren't get a final one
                     if (!RequiresReval && i.AccessMode == AccessMode.Immediate)
                         WarnImmediateVariables(thisParams);
@@ -205,6 +208,10 @@ public class Line : IOutputData
             throw new CannotCompileException(this, $"'{name}' is a variable at ${variable.Value:X4}, so '{thisParams}' is its address, which doesn't fit in a byte. " +
                 $"Use '{_opCode.Code.ToLower()} {name}' for its value, or '#<{name}' for the address's low byte.");
 
+        // a VRAM address is usually too big for any mode, so say that rather than just that it didn't compile
+        if (!thisParams.StartsWith('#'))
+            CheckVram(thisParams, AccessMode.Absolute);
+
         throw new CannotCompileException(this, $"Cannot compile line '{_original}'");
     }
 
@@ -227,8 +234,23 @@ public class Line : IOutputData
         }
     }
 
+    // A name in VRAM (.vramvar) used as an address the CPU reads or writes. Its address is fine as a number: after '<'
+    // or '>', in an immediate, or in an expression for VERA's address registers.
+    private void CheckVram(string operand, AccessMode mode)
+    {
+        if (mode == AccessMode.Immediate)
+            return;
+
+        foreach (Match match in _operandNames.Matches(operand))
+        {
+            if (Procedure.Variables.TryGetValue(match.Value, Source, out var variable) && variable is AsmVariable { Vram: true })
+                throw new CannotCompileException(this, $"'{match.Value}' is in VRAM at ${variable.Value:X5}, which the CPU can't read or write directly. " +
+                    $"Point VERA at it instead, eg 'lda #<{match.Value}' then 'sta VERA:ADDRx_L'.");
+        }
+    }
+
     private static bool IsVariable(IAsmVariable variable) =>
-        variable is AsmVariable { OperandLabel: false, SourceFilePosition: not null } v &&
+        variable is AsmVariable { OperandLabel: false, SourceFilePosition: not null, Vram: false } v &&
         v.VariableDataType is not (VariableDataType.Constant or VariableDataType.ProcStart or VariableDataType.ProcEnd or
             VariableDataType.SegmentStart or VariableDataType.LabelPointer);
 
