@@ -153,6 +153,10 @@ internal class CommandParser
             if (_labelProcessor == null)
                 throw new GeneralCompilerException(source, $"Cannot process label '{thisVerb}', no label processor is set.");
 
+            // comments are already gone, so anything left would be lost
+            if (!string.IsNullOrWhiteSpace(toProcess))
+                throw new GeneralCompilerException(source, $"A label goes on its own line: '{toProcess.Trim()}' after '{thisVerb}' would be ignored. Move it to the next line.");
+
             _labelProcessor(thisVerb, state, source);
             return;
         }
