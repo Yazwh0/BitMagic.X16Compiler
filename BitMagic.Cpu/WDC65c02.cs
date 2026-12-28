@@ -18,9 +18,14 @@ public sealed class WDC65c02 : CpuDefinition
         .. Op("STP", InstructionFlow.Stop, (0xdb, AccessMode.Implied)),
         .. Op("LDD", (0xdc, AccessMode.Absolute), (0xfc, AccessMode.Absolute)),
         .. Undocumented()
-    ])
+    ], OpCodeText.Mos6502, OpCodeText.Cmos65c02, OpCodeText.Bits, OpCodeText.Wdc, _text)
     {
     }
+
+    private static readonly Dictionary<string, (string, string)> _text = new()
+    {
+        ["LDD"] = ("Reads from memory, but does nothing with it.", "")
+    };
 
     // Opcodes it runs but doesn't use. They only take time, so they're all NOPs. The one byte ones are shown as "nop i", as
     // they aren't the NOP the compiler makes

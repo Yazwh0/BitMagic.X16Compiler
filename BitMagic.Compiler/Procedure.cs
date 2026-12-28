@@ -33,7 +33,7 @@ public class Procedure : IScope
 
     // The CPU's settings it's called with and returns with. From the .proc, so null if it isn't one.
     [JsonIgnore]
-    internal RoutineSettings Routine { get; private set; }
+    public RoutineSettings Routine { get; private set; }
 
     private CpuSettingsState _settings;
 

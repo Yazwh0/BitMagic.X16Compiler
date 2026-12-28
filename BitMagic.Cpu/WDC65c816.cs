@@ -52,9 +52,39 @@ public sealed class WDC65c816 : CpuDefinition
         .. Op("REP", (0xc2, Immediate)), .. Op("SEP", (0xe2, Immediate)), .. Op("XBA", 0xeb), .. Op("XCE", 0xfb),
         .. Op("WDM", (0x42, Immediate)),
         .. Op("MVP", (0x44, _blockMove)), .. Op("MVN", (0x54, _blockMove))
-    ]).Select(i => i with { UsesSettings = Uses(i.Code) }))
+    ]).Select(i => i with { UsesSettings = Uses(i.Code) }), OpCodeText.Mos6502, OpCodeText.Cmos65c02, OpCodeText.Wdc, _text)
     {
     }
+
+    private static readonly Dictionary<string, (string, string)> _text = new()
+    {
+        ["BRL"] = ("Branch always, to anywhere in the bank.", ""),
+        ["JML"] = ("Jump to a 24 bit address.", ""),
+        ["JSL"] = ("Call a routine at a 24 bit address, which comes back with rtl.", ""),
+        ["RTL"] = ("Return from a jsl.", ""),
+        ["COP"] = ("Software interrupt, meant for a coprocessor. It has its own vector.", "D I"),
+        ["PEA"] = ("Push a 16 bit value to the stack.", ""),
+        ["PEI"] = ("Push the 16 bit value at a zero page address to the stack.", ""),
+        ["PER"] = ("Push an address to the stack, worked out from where the code is running.", ""),
+        ["PHB"] = ("Push the data bank to the stack.", ""),
+        ["PLB"] = ("Pull the data bank from the stack.", "N Z"),
+        ["PHD"] = ("Push the direct page register to the stack, which is where the zero page is.", ""),
+        ["PLD"] = ("Pull the direct page register from the stack, which moves the zero page.", "N Z"),
+        ["PHK"] = ("Push the program bank to the stack.", ""),
+        ["TXY"] = ("Copy X to Y.", "N Z"),
+        ["TYX"] = ("Copy Y to X.", "N Z"),
+        ["TCD"] = ("Copy all 16 bits of A to the direct page register, which moves the zero page.", "N Z"),
+        ["TDC"] = ("Copy the direct page register to all 16 bits of A.", "N Z"),
+        ["TCS"] = ("Copy all 16 bits of A to the stack pointer.", ""),
+        ["TSC"] = ("Copy the stack pointer to all 16 bits of A.", "N Z"),
+        ["REP"] = ("Clear the flags that are set in the value. $20 makes A 16 bit and $10 makes X and Y 16 bit, in native mode.", "the ones in the value"),
+        ["SEP"] = ("Set the flags that are set in the value. $20 makes A 8 bit and $10 makes X and Y 8 bit.", "the ones in the value"),
+        ["XBA"] = ("Swap the two halves of A. The flags are from the new low half.", "N Z"),
+        ["XCE"] = ("Swap the carry with the emulation flag. clc then xce is native mode, and sec then xce is emulation mode.", "C, and M X in emulation mode"),
+        ["WDM"] = ("Does nothing. It's kept for a later CPU, and has a byte after it.", ""),
+        ["MVN"] = ("Copy a block of A + 1 bytes from X to Y, working up. For when it's moving down, or doesn't overlap.", ""),
+        ["MVP"] = ("Copy a block of A + 1 bytes from X to Y, working down, so they're the ends of it. For when it's moving up.", "")
+    };
 
     // what works on A or memory is sized by A, and what works on X or Y by them. The transfers are by where it goes to
     private static IReadOnlyList<CpuSetting> Uses(string code) => code switch

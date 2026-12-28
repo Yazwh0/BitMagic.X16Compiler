@@ -3,6 +3,7 @@ using BitMagic.Compiler.Warnings;
 using BitMagic.Machines;
 using Newtonsoft.Json;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace BitMagic.Compiler;
 
@@ -52,6 +53,30 @@ public class CompileState
     /// </summary>
     public Procedure ProcedureAt(int lineNumber) =>
         lineNumber >= 0 && lineNumber < LineProcedures.Count ? LineProcedures[lineNumber] : null;
+
+    /// <summary>The .proc a name is for, or null if it's something else. An export is another name for one.</summary>
+    public Procedure FindProcedure(IAsmVariable definition)
+    {
+        if (definition is AsmVariable { AliasOf: { } name } && Globals.TryGetValueIgnoringVisibility(name, new SourceFilePosition(), out var original))
+            definition = original;
+
+        return Find(Segments.Values.SelectMany(i => i.DefaultProcedure.Values));
+
+        Procedure Find(IEnumerable<Procedure> procedures)
+        {
+            foreach (var procedure in procedures)
+            {
+                if (procedure.Name == definition.Name && procedure.Routine != null && procedure.Parent != null &&
+                    procedure.Parent.Variables.Values.TryGetValue(procedure.Name, out var own) && ReferenceEquals(own, definition))
+                    return procedure;
+
+                if (Find(procedure.Procedures) is { } nested)
+                    return nested;
+            }
+
+            return null;
+        }
+    }
 
     public bool ZpParse { get; set; }
 

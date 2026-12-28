@@ -12,7 +12,8 @@ public sealed class CommonCpu : CpuDefinition
 {
     public IReadOnlyList<ICpu> Cpus { get; }
 
-    public CommonCpu(IReadOnlyList<ICpu> cpus) : base(string.Join("/", cpus.Select(i => i.Name)), Common(cpus))
+    public CommonCpu(IReadOnlyList<ICpu> cpus) : base(string.Join("/", cpus.Select(i => i.Name)), Common(cpus),
+        cpus[0].OpCodes.Values.ToDictionary(i => i.Code, i => (i.Description, i.Flags)))
     {
         Cpus = cpus;
     }

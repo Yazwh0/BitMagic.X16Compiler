@@ -17,7 +17,8 @@ public abstract class CpuDefinition : ICpu
     // by the first byte. Nearly always just the one, there's more where it's a prefix. Longest first
     private readonly CpuInstruction[]?[] _byFirstByte = new CpuInstruction[]?[256];
 
-    protected CpuDefinition(string name, IEnumerable<CpuInstruction> instructions)
+    /// <param name="text">What the instructions do. Where more than one has an instruction, it's the last.</param>
+    protected CpuDefinition(string name, IEnumerable<CpuInstruction> instructions, params IReadOnlyDictionary<string, (string Text, string Flags)>[] text)
     {
         Name = name;
         Instructions = instructions.ToArray();
@@ -25,7 +26,9 @@ public abstract class CpuDefinition : ICpu
         OpCodes = Instructions
             .Where(i => i.Documented)
             .GroupBy(i => i.Code)
-            .ToDictionary(i => i.Key.ToLowerInvariant(), i => (ICpuOpCode)new CpuOpCode(i.Key, i.OrderBy(j => j.Mode.Bytes).ToArray()));
+            .ToDictionary(i => i.Key.ToLowerInvariant(), i => (ICpuOpCode)new CpuOpCode(i.Key, i.OrderBy(j => j.Mode.Bytes).ToArray(), Text(i.Key)));
+
+        (string, string) Text(string code) => text.LastOrDefault(i => i.ContainsKey(code))?[code] ?? ("", "");
 
         foreach (var group in Instructions.GroupBy(i => i.OpCode[0]))
             _byFirstByte[group.Key] = group.OrderByDescending(i => i.OpCode.Count).ToArray();
@@ -70,8 +73,10 @@ public abstract class CpuDefinition : ICpu
     protected internal static IEnumerable<CpuInstruction> Op(string code, InstructionFlow flow, params (byte OpCode, AccessMode Mode)[] modes) =>
         modes.Select(i => new CpuInstruction([i.OpCode], code, i.Mode, flow));
 
-    private sealed record CpuOpCode(string Code, IReadOnlyList<CpuInstruction> Instructions) : ICpuOpCode
+    private sealed record CpuOpCode(string Code, IReadOnlyList<CpuInstruction> Instructions, (string Text, string Flags) Text) : ICpuOpCode
     {
+        public string Description => Text.Text;
+        public string Flags => Text.Flags;
         public InstructionFlow Flow => Instructions[0].Flow;
     }
 }

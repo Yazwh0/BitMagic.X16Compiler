@@ -26,6 +26,23 @@ public sealed record Target(IMachine Machine, ICpu Cpu)
     public string HowToSet(string what, string name) => FromSource ? $"Put '.{what} {name}' at the top." : $"Put \"{what}\": \"{name}\" in the project file.";
 
     /// <summary>
+    /// What's wrong if this CPU doesn't have an opcode but another does, or null if none do. In lower case, as OpCodes has it.
+    /// </summary>
+    public string? OpCodeElsewhere(string code)
+    {
+        var others = Names(CpuFactory.All, code);
+        if (others.Length == 0 || Cpu.OpCodes.ContainsKey(code))
+            return null;
+
+        if (Cpu is CommonCpu common && Names(common.Cpus, code) is { Length: > 0 } some)
+            return $"This is for the {string.Join(" and ", common.Cpus.Select(i => i.Name))}, and only the {string.Join(" and ", some)} {(some.Length == 1 ? "has" : "have")} '{code}'.";
+
+        return $"The {Cpu.Name} doesn't have '{code}', but the {string.Join(" and ", others)} {(others.Length == 1 ? "does" : "do")}. {HowToSet("cpu", others[0])}";
+
+        static string[] Names(IEnumerable<ICpu> cpus, string code) => cpus.Where(i => i.OpCodes.ContainsKey(code)).Select(i => i.Name).ToArray();
+    }
+
+    /// <summary>
     /// What's wrong if the source says it's for another CPU, or null if it doesn't. The compiler finds it too, but the template
     /// engine goes first, and to that it's just C# that doesn't make sense.
     /// </summary>

@@ -1,4 +1,5 @@
 using BitMagic.Common;
+using System.Collections.Generic;
 using System.Linq;
 using static BitMagic.Common.AccessMode;
 
@@ -48,7 +49,45 @@ public sealed class CSG65ce02 : CpuDefinition
 
         // does nothing, but has three bytes after it for a coprocessor to use
         .. Op("AUG", (0x5c, _immediateLong))
-    ])
+    ], OpCodeText.Mos6502, OpCodeText.Cmos65c02, OpCodeText.Bits, _text)
     {
     }
+
+    private static readonly Dictionary<string, (string, string)> _text = new()
+    {
+        ["LBPL"] = ("Branch if positive, N is clear, to any address.", ""),
+        ["LBMI"] = ("Branch if negative, N is set, to any address.", ""),
+        ["LBVC"] = ("Branch if V is clear, to any address.", ""),
+        ["LBVS"] = ("Branch if V is set, to any address.", ""),
+        ["LBCC"] = ("Branch if C is clear, to any address.", ""),
+        ["LBCS"] = ("Branch if C is set, to any address.", ""),
+        ["LBNE"] = ("Branch if not equal, Z is clear, to any address.", ""),
+        ["LBEQ"] = ("Branch if equal, Z is set, to any address.", ""),
+        ["LBRA"] = ("Branch always, to any address.", ""),
+        ["BSR"] = ("Call a routine by how far away it is, which comes back with rts.", ""),
+        ["RTN"] = ("Return from a jsr, and take that many bytes off the stack.", ""),
+        ["STZ"] = ("Store Z in memory. Z is zero unless it's been changed.", ""),
+        ["LDZ"] = ("Load Z.", "N Z"),
+        ["CPZ"] = ("Compare with Z. C is set if Z is the same or higher.", "N Z C"),
+        ["INZ"] = ("Add one to Z.", "N Z"),
+        ["DEZ"] = ("Subtract one from Z.", "N Z"),
+        ["PHZ"] = ("Push Z to the stack.", ""),
+        ["PLZ"] = ("Pull Z from the stack.", "N Z"),
+        ["TAZ"] = ("Copy A to Z.", "N Z"),
+        ["TZA"] = ("Copy Z to A.", "N Z"),
+        ["PHW"] = ("Push a 16 bit value to the stack.", ""),
+        ["INW"] = ("Add one to a 16 bit value.", "N Z"),
+        ["DEW"] = ("Subtract one from a 16 bit value.", "N Z"),
+        ["ASW"] = ("Shift a 16 bit value left. The top bit goes to the carry.", "N Z C"),
+        ["ROW"] = ("Rotate a 16 bit value left, through the carry.", "N Z C"),
+        ["ASR"] = ("Shift right, and keep the top bit as it was. The bottom bit goes to the carry.", "N Z C"),
+        ["NEG"] = ("Negate A.", "N Z"),
+        ["TAB"] = ("Copy A to the base page register, which moves the zero page.", ""),
+        ["TBA"] = ("Copy the base page register to A.", "N Z"),
+        ["TSY"] = ("Copy the high half of the stack pointer to Y.", "N Z"),
+        ["TYS"] = ("Copy Y to the high half of the stack pointer.", ""),
+        ["CLE"] = ("Let the stack be more than a page.", "E"),
+        ["SEE"] = ("Keep the stack to one page.", "E"),
+        ["AUG"] = ("Does nothing. It's kept for a later CPU, and has three bytes after it.", "")
+    };
 }
