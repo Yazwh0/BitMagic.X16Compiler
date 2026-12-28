@@ -302,6 +302,21 @@ public class Line : IOutputData
         }
     }
 
+    // How the CPU has to be set for this to do what was meant, for the debugger. Only for the settings that change what the
+    // instruction does, and where they're known. An immediate always is, as if it's the wrong size what follows it is wrong too
+    private uint NeededSettings(CpuInstruction instruction, int size)
+    {
+        var needed = CpuSettings.Unknown(_cpu.Settings);
+
+        foreach (var setting in instruction.UsesSettings)
+            needed = needed.With(setting, KnownSettings[setting]);
+
+        if (instruction.Mode.Parameters is [{ SizedBy: { } sizedBy } parameter])
+            needed = needed.With(sizedBy, Enumerable.Range(0, parameter.Sizes.Count).First(i => parameter.Sizes[i] == size));
+
+        return CodeSettings.ForNeeds(needed);
+    }
+
     // The opcode plus its operand, and any inline labels on the operand.
     private void SetData(CpuInstruction instruction, byte[] operand, List<string> labels)
     {
@@ -310,7 +325,7 @@ public class Line : IOutputData
         Instruction = instruction;
         Data = instruction.OpCode.Concat(operand).ToArray();
         DebugData = new uint[Data.Length];
-        DebugData[0] = _debugData;
+        DebugData[0] = _debugData | NeededSettings(instruction, operand.Length);
         for (var j = 1; j < Data.Length; j++)
             DebugData[j] = _debugData & 0xfffffffe;
 

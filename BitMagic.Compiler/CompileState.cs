@@ -90,7 +90,7 @@ public class CompileState
         // session, so a counter of this compile's actions would point at another file's after the first.
         if (DebugActionId != null)
         {
-            toReturn |= (DebugActionId.Value << 8);
+            toReturn |= (DebugActionId.Value << DebugConstants.DebugActionShift);
             DebugActionId = null;
         }
 

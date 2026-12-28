@@ -1463,6 +1463,10 @@ public partial class Compiler
         {
             // it could be code for another CPU
             var others = CpuFactory.All.Where(i => i.OpCodes.ContainsKey(code)).Select(i => i.Name).ToArray();
+
+            if (state.Cpu is CommonCpu common && common.Cpus.Where(i => i.OpCodes.ContainsKey(code)).Select(i => i.Name).ToArray() is { Length: > 0 } some)
+                throw new CompilerUnknownOpcode(source, $"This is for the {string.Join(" and ", common.Cpus.Select(i => i.Name))}, and only the {string.Join(" and ", some)} {(some.Length == 1 ? "has" : "have")} '{code}'.");
+
             throw new CompilerUnknownOpcode(source, others.Length == 0 ?
                 $"Unknown opcode {parts[0]}" :
                 $"The {state.Cpu.Name} doesn't have '{code}', but the {string.Join(" and ", others)} {(others.Length == 1 ? "does" : "do")}. {_project.Target.HowToSet("cpu", others[0])}");

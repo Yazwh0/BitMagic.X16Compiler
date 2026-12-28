@@ -15,7 +15,7 @@ public class Decompiler
     public Decompiler(ICpu cpu)
     {
         _cpu = cpu;
-        _maxInstructionLength = cpu.Instructions.Max(i => i.Length);
+        _maxInstructionLength = cpu.Instructions.Max(i => i.OpCode.Count + i.Mode.Parameters.Sum(j => j.Sizes.Max()));
     }
 
     /// <summary>
@@ -25,9 +25,12 @@ public class Decompiler
     /// <param name="baseAddress">Base address of the data.</param>
     /// <param name="bank">Bank number for the data.</param>
     /// <param name="symbols">Symbols lookup. Code will never span a symbol.</param>
+    /// <param name="knownSettings">What's known of the CPU's settings for the instruction at an offset into the data, for a CPU
+    /// that has any. Where it's not known, they're followed from the instructions before it.</param>
     /// <returns></returns>
-    public DecompileReturn Decompile(Span<byte> data, int baseAddress, int maxAddress, int bank, IReadOnlyDictionary<int, string>? symbols, IReadOnlyDictionary<int, string>? additionalSymbols = null)
+    public DecompileReturn Decompile(Span<byte> data, int baseAddress, int maxAddress, int bank, IReadOnlyDictionary<int, string>? symbols, IReadOnlyDictionary<int, string>? additionalSymbols = null, Func<int, CpuSettings>? knownSettings = null)
     {
+        var settings = new CpuSettingsState(CpuSettings.Default(_cpu.Settings));
         var toReturn = new DecompileReturn();
 
         var address = baseAddress & 0xffff;
@@ -64,13 +67,20 @@ public class Decompiler
 
             maxLen = Math.Min(maxLen, maxAddress - address);
 
-            var instruction = GetValidInstruction(data, idx, maxLen);
+            if (_cpu.Settings.Count != 0 && knownSettings?.Invoke(idx) is { } known)
+            {
+                foreach (var setting in _cpu.Settings)
+                    if (known[setting] is { } value)
+                        settings.Set(setting, value);
+            }
+
+            var instruction = GetValidInstruction(data, idx, maxLen, settings.Compile);
 
             var (mode, opCodeLength) = (instruction.Definition?.Mode ?? AccessMode.Implied, instruction.Definition?.OpCode.Count ?? 1);
             var values = mode.Values(instruction.Parameter, address, opCodeLength);
 
             // the parameters as they're written, with the names of any that have one
-            var texts = values.Select((value, i) => mode.ValueText(i, value)).ToArray();
+            var texts = values.Select((value, i) => mode.ValueText(i, value, settings.Compile)).ToArray();
             var includeComment = false;
 
             for (var i = 0; i < values.Count && mode.HasAddress; i++)
@@ -91,7 +101,7 @@ public class Decompiler
 
                 // with the names, so what they are is in a comment
                 if (includeComment)
-                    item.Instruction = item.Instruction.PadRight(55) + " ; " + mode.Text(instruction.Parameter, address, opCodeLength);
+                    item.Instruction = item.Instruction.PadRight(55) + " ; " + mode.Text(instruction.Parameter, address, opCodeLength, settings.Compile);
             }
             else
             {
@@ -105,9 +115,15 @@ public class Decompiler
             address += instruction.IndexChange;
             lineNumber++;
 
+            if (instruction.Definition is { Documented: true } definition && _cpu.Settings.Count != 0)
+                _cpu.FollowSettings(_cpu.OpCodes[definition.Code.ToLowerInvariant()], instruction.Parameter, settings);
+
             // a gap after anything that doesn't carry on to the next instruction
             if (_cpu.GetInstruction(item.Data)?.Flow is InstructionFlow.Jump or InstructionFlow.Return or InstructionFlow.InterruptReturn or InstructionFlow.Stop)
             {
+                // nothing says what they are for whatever's next, and most code has them as they start
+                settings = new CpuSettingsState(CpuSettings.Default(_cpu.Settings));
+
                 var blankLine = new DissasemblyItem()
                 {
                     LineNumber = lineNumber,
@@ -123,7 +139,7 @@ public class Decompiler
     }
 
     // Definition is null if it's data
-    private (CpuInstruction? Definition, int Parameter, byte[] Data, int IndexChange) GetValidInstruction(Span<byte> data, int index, int maxLen)
+    private (CpuInstruction? Definition, int Parameter, byte[] Data, int IndexChange) GetValidInstruction(Span<byte> data, int index, int maxLen, CpuSettings settings)
     {
         var instruction = _cpu.GetInstruction(data[index..]);
 
@@ -131,21 +147,22 @@ public class Decompiler
             return (null, 0, new byte[] { data[index] }, 1);
 
         var available = Math.Min(maxLen, data.Length - index);
+        var length = instruction.OpCode.Count + instruction.Mode.BytesFor(settings);
 
-        if (instruction.Length > available)
+        if (length > available)
         {
             // cut off by a symbol or the end, so it's data
             var partial = data.Slice(index, Math.Max(available, 1)).ToArray();
             return (null, 0, partial, partial.Length);
         }
 
-        var instructionData = data.Slice(index, instruction.Length).ToArray();
+        var instructionData = data.Slice(index, length).ToArray();
 
         var parameter = 0;
-        for (var i = instruction.Length - 1; i >= instruction.OpCode.Count; i--)
+        for (var i = length - 1; i >= instruction.OpCode.Count; i--)
             parameter = (parameter << 8) + instructionData[i];
 
-        return (instruction, parameter, instructionData, instruction.Length);
+        return (instruction, parameter, instructionData, length);
     }
 }
 

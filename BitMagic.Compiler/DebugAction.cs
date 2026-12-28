@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using BitMagic.Common;
+using System.Collections.Generic;
 
 namespace BitMagic.Compiler;
 
@@ -46,8 +47,10 @@ public class DebugActionManager
             return actionId.Value;
         }
 
-        var id = Id++;
-        DebugActions.Add(id, action);
+        // There's only room for so many with the code. Every build in a session adds its own, so the oldest are long gone
+        var id = Id;
+        Id = id == DebugConstants.DebugActionMask ? 1 : id + 1;
+        DebugActions[id] = action;
         return id;
     }
 

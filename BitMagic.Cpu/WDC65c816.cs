@@ -11,8 +11,8 @@ namespace BitMagic.Cpu;
 public sealed class WDC65c816 : CpuDefinition
 {
     // the M and X flags: the size of the accumulator and memory, and of the index registers
-    private static readonly CpuSetting _accumulator = new("A", new("a8", "8 bit", "sep #$20"), new("a16", "16 bit", "rep #$20"));
-    private static readonly CpuSetting _index = new("X/Y", new("i8", "8 bit", "sep #$10"), new("i16", "16 bit", "rep #$10"));
+    private static readonly CpuSetting _accumulator = new("A", new("a8", "8 bit", "sep #$20"), new("a16", "16 bit", "rep #$20")) { Flag = 0x20 };
+    private static readonly CpuSetting _index = new("X/Y", new("i8", "8 bit", "sep #$10"), new("i16", "16 bit", "rep #$10")) { Flag = 0x10 };
 
     private static readonly AccessMode _immediateA = new("immediate", "#{0}", AccessParameter.Sized(ParameterKind.Value, _accumulator, 1, 2));
     private static readonly AccessMode _immediateXY = new("immediate", "#{0}", AccessParameter.Sized(ParameterKind.Value, _index, 1, 2));
@@ -28,7 +28,7 @@ public sealed class WDC65c816 : CpuDefinition
     // the banks to copy from and to, which are the other way around in memory
     private static readonly AccessMode _blockMove = new("block move", "{0}, {1}", new AccessParameter(ParameterKind.Bank, 1), new AccessParameter(ParameterKind.Bank, 1)) { Reversed = true };
 
-    public WDC65c816() : base("WDC65c816",
+    public WDC65c816() : base("WDC65c816", ((IEnumerable<CpuInstruction>)
     [
         .. Mos6502.Instructions.Concat(Cmos65c02.Additions).Select(i => i.Mode == Immediate ? i with { Mode = ImmediateSize(i.Code) } : i),
 
@@ -39,7 +39,7 @@ public sealed class WDC65c816 : CpuDefinition
         .. Op("JML", InstructionFlow.Jump, (0x5c, _long), (0xdc, _absoluteIndirectLong)),
         .. Op("JMP", InstructionFlow.Jump, (0xdc, _absoluteIndirectLong)), // another way to write jml [$1234]
         .. Op("JSR", InstructionFlow.Call, (0xfc, IndAbsoluteX)),
-        .. Op("JSL", InstructionFlow.Call, (0x22, _long)),
+        .. Op("JSL", InstructionFlow.Call, (0x22, _long)).Select(i => i with { ReturnSize = 3 }),
         .. Op("RTL", InstructionFlow.Return, (0x6b, Implied)),
         .. Op("BRK", InstructionFlow.SoftwareInterrupt, (0x00, Immediate)), // the byte after it is for the interrupt handler, and can be left out
         .. Op("COP", InstructionFlow.SoftwareInterrupt, (0x02, Immediate)),
@@ -52,9 +52,19 @@ public sealed class WDC65c816 : CpuDefinition
         .. Op("REP", (0xc2, Immediate)), .. Op("SEP", (0xe2, Immediate)), .. Op("XBA", 0xeb), .. Op("XCE", 0xfb),
         .. Op("WDM", (0x42, Immediate)),
         .. Op("MVP", (0x44, _blockMove)), .. Op("MVN", (0x54, _blockMove))
-    ])
+    ]).Select(i => i with { UsesSettings = Uses(i.Code) }))
     {
     }
+
+    // what works on A or memory is sized by A, and what works on X or Y by them. The transfers are by where it goes to
+    private static IReadOnlyList<CpuSetting> Uses(string code) => code switch
+    {
+        "LDA" or "STA" or "STZ" or "ADC" or "SBC" or "AND" or "ORA" or "EOR" or "CMP" or "BIT" or "TRB" or "TSB" or "INC" or "DEC" or
+            "ASL" or "LSR" or "ROL" or "ROR" or "PHA" or "PLA" or "TXA" or "TYA" => [_accumulator],
+        "LDX" or "LDY" or "STX" or "STY" or "CPX" or "CPY" or "INX" or "INY" or "DEX" or "DEY" or "PHX" or "PHY" or "PLX" or "PLY" or
+            "TAX" or "TAY" or "TXY" or "TYX" or "TSX" => [_index],
+        _ => []
+    };
 
     private static AccessMode ImmediateSize(string code) => code is "LDX" or "LDY" or "CPX" or "CPY" ? _immediateXY : _immediateA;
 
@@ -68,11 +78,6 @@ public sealed class WDC65c816 : CpuDefinition
         ((byte)(first + 0x13), _stackIndirectY));
 
     public override IReadOnlyList<CpuSetting> Settings { get; } = [_accumulator, _index];
-
-    // M and X, which are both set in emulation mode
-    public override CpuSettings SettingsFromFlags(byte flags) => CpuSettings.Default(Settings)
-        .With(_accumulator, (flags & 0x20) == 0 ? 1 : 0)
-        .With(_index, (flags & 0x10) == 0 ? 1 : 0);
 
     public override bool FollowSettings(ICpuOpCode opCode, int? operand, CpuSettingsState state)
     {

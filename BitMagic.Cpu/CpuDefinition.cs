@@ -59,7 +59,6 @@ public abstract class CpuDefinition : ICpu
 
     public virtual IReadOnlyList<CpuSetting> Settings => [];
     public virtual bool FollowSettings(ICpuOpCode opCode, int? operand, CpuSettingsState state) => true;
-    public virtual CpuSettings SettingsFromFlags(byte flags) => CpuSettings.Default(Settings);
 
     /// <summary>For the tables: the opcodes of one mnemonic.</summary>
     protected internal static IEnumerable<CpuInstruction> Op(string code, params (byte OpCode, AccessMode Mode)[] modes) =>

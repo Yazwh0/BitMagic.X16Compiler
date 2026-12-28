@@ -2,6 +2,7 @@ using BitMagic.Common;
 using BitMagic.Cpu;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace BitMagic.Machines;
@@ -47,6 +48,17 @@ public sealed record Target(IMachine Machine, ICpu Cpu)
 
         var definition = MachineFactory.GetMachine(which)!;
         return new Target(definition, string.IsNullOrWhiteSpace(cpu) ? definition.Cpu : CpuFactory.GetCpu(cpu));
+    }
+
+    /// <summary>
+    /// For code that has to run on more than one CPU, so it can only have what they all do.
+    /// </summary>
+    /// <exception cref="ArgumentException">There isn't one with that name.</exception>
+    public static Target GetCommon(string? machine, IReadOnlyList<string> cpus)
+    {
+        var found = cpus.Select(CpuFactory.GetCpu).Distinct().ToArray();
+
+        return found.Length < 2 ? Get(machine, found.FirstOrDefault()?.Name) : Get(machine, null) with { Cpu = new CommonCpu(found) };
     }
 
     /// <summary>
