@@ -18,7 +18,6 @@ namespace BitMagic.Compiler;
 public partial class Compiler
 {
     private readonly Project _project;
-    private readonly Dictionary<string, ICpuOpCode> _opCodes = new Dictionary<string, ICpuOpCode>();
     private readonly CommandParser _commandParser;
     private readonly IEmulatorLogger _logger;
     private readonly DebugActionManager _debugActionManager;
@@ -189,37 +188,32 @@ public partial class Compiler
             //}, new[] { "delimiter" })
             .WithParameters(".machine", (dict, state, source) =>
             {
-                var newMachine = MachineFactory.GetMachine(dict["name"]);
-
-                if (newMachine == null)
+                if (!MachineFactory.TryParse(dict["name"], out var name))
                     throw new MachineNotKnownException(source, dict["name"]);
 
-                if (_project.Machine != null && newMachine.Name != _project.Machine.Name && newMachine.Version != _project.Machine.Version)
-                    throw new MachineAlreadySetException(source, _project.Machine.Name, dict["name"]);
-
-                if (_project.Machine == null)
-                {
-                    _project.Machine = newMachine;
-                }
-
-                InitFromMachine(state);
+                SetMachine(state, source, MachineFactory.GetMachine(name), dict["name"]);
 
             }, new[] { "name" })
             .WithParameters(".cpu", (dict, state, source) =>
             {
-                var machine = new NoMachine();
-                var cpu = CpuFactory.GetCpu(dict["name"]);
-
-                if (cpu == null)
+                // it's what everything was told it's for, so this can only agree
+                if (!CpuFactory.TryGetCpu(dict["name"], out var cpu))
                     throw new CpuNotKnownException(source, dict["name"]);
 
-                machine.Cpu = cpu;
-
-                _project.Machine = machine;
-
-                InitFromMachine(state);
+                if (cpu.Name != state.Cpu.Name)
+                    throw new GeneralCompilerException(source, _project.Target.Disagreement(cpu));
 
             }, new[] { "name" })
+            // eg .a8 and .a16, every CPU's so that one for another CPU can say so
+            .WithDirectives(_settingWords, (word, state, source) =>
+            {
+                // if we're parsing ZP segmentents only, jump out
+                if (state.Segment.StartAddress >= 0x100 && state.ZpParse)
+                    return;
+
+                var (setting, value) = GetSetting(state, source, word);
+                state.Procedure.SettingsFor(state.Cpu).Set(setting, value);
+            })
             .WithParameters(".segment", (dict, state, source) => ProcessSegment(dict, state, source, true),
                 new[] { "name", "address", "maxsize", "filename", "scope" })
             // defines a segment without switching to it, '!segment' in the template engine becomes this
@@ -317,11 +311,18 @@ public partial class Compiler
 
                 var name = dict.ContainsKey("name") ? dict["name"] : $"UnnamedProc_{state.AnonCounter++}";
 
+                var settings = ProcSettings(dict, state, source);
+
                 CheckProcNameFree(name, state.Procedure.Variables, source);
 
                 state.Procedure = state.Procedure.GetProcedure(name, state.Segment.Address, visibility, source);
 
-            }, new[] { "name" }, allowVisibility: true)
+                if (settings != null && state.Procedure.Routine != null && !state.Procedure.Routine.Equals(settings))
+                    throw new GeneralCompilerException(source, $"Procedure '{name}' is already defined with other settings for the CPU.");
+
+                state.Procedure.StartRoutine(settings ?? new RoutineSettings(CpuSettings.Default(state.Cpu.Settings), CpuSettings.Default(state.Cpu.Settings)));
+
+            }, new[] { "name" }, allowVisibility: true, rest: ProcSettingWords)
             // a struct's layout: .padvar fields up to .endstruct. Read in the ZP pass too, wherever it is, so zero page
             // variables can use it.
             .WithParameters(".struct", (dict, state, source) => StartStruct(dict, state, source), new[] { "name" }, allowVisibility: true)
@@ -805,7 +806,10 @@ public partial class Compiler
 
         var globals = new Variables("App");
 
-        var state = new CompileState(globals, _project.OutputFile.Filename ?? "");
+        _project.Target ??= Target.Find(contents);
+
+        var state = new CompileState(globals, _project.OutputFile.Filename ?? "") { Target = _project.Target };
+        AddMachineNames(state);
 
         // lines are evaluated more than once, so only warn once per line and name
         var labelWarnings = new HashSet<string>();
@@ -874,25 +878,131 @@ public partial class Compiler
 
         return new CompileResult(state.Warnings.Select(w => w.ToString()), result, _project, state);
     }
-    private void InitFromMachine(CompileState state)
-    {
-        if (_project.Machine == null)
-            throw new MachineNotSetException();
 
-        _opCodes.Clear();
-        foreach (var opCode in _project.Machine.Cpu.OpCodes)
+    // every CPU's settings' values, without the dot they have as a directive
+    private static readonly string[] _settingWords =
+        CpuFactory.All.SelectMany(i => i.Settings).SelectMany(i => i.Values).Select(i => i.Word).Distinct().ToArray();
+
+    private static (CpuSetting Setting, int Value) GetSetting(CompileState state, SourceFilePosition source, string word)
+    {
+        if (CpuSettings.Find(state.Cpu.Settings, word) is { } found)
+            return found;
+
+        var cpus = CpuFactory.All.Where(i => CpuSettings.Find(i.Settings, word) != null).Select(i => i.Name);
+        throw new GeneralCompilerException(source, $"'{word}' is for the {string.Join(" or ", cpus)}, but this is being built for the {state.Cpu.Name}.");
+    }
+
+    private const string ProcSettingWords = "settings";
+
+    // What's after the name of a .proc: the CPU's settings it's called with, then after 'returns' any it returns with that
+    // are different, eg '.proc name a16 returns a8'. One that isn't given is as the CPU starts, or with 'any' the .proc works
+    // with whatever it is. Null if there's nothing there.
+    private static RoutineSettings ProcSettings(IDictionary<string, string> dict, CompileState state, SourceFilePosition source)
+    {
+        var allowed = state.Cpu.Settings.Count == 0 ? [] :
+            state.Cpu.Settings.SelectMany(i => i.Values).Select(i => i.Word).Concat(["any", "returns"]).ToArray();
+
+        if (!dict.TryGetValue(ProcSettingWords, out var words))
         {
-            _opCodes.Add(opCode.Code.ToLower(), opCode);
+            if (dict.TryGetValue("name", out var name) && allowed.Contains(name))
+                throw new CompilerCannotParseVerbParameters(source, $"'.proc' needs a name before '{name}'.");
+
+            return null;
         }
 
-        foreach (var kv in _project.Machine.Variables.Values)
+        var entry = CpuSettings.Unknown(state.Cpu.Settings);
+        var exit = entry;
+        var any = false;
+        var returns = false;
+        var last = "";
+
+        foreach (var word in words.Split(' '))
+        {
+            var twice = false;
+
+            if (allowed.Contains(word) && word == "any")
+            {
+                if (returns)
+                    throw new CompilerCannotParseVerbParameters(source, "'any' goes before 'returns', what a .proc returns with has to be known.");
+
+                twice = any;
+                any = true;
+            }
+            else if (allowed.Contains(word) && word == "returns")
+            {
+                twice = returns;
+                returns = true;
+            }
+            else if (allowed.Contains(word) || _settingWords.Contains(word))
+            {
+                var (setting, value) = GetSetting(state, source, word);
+                twice = (returns ? exit : entry)[setting] != null;
+
+                if (returns)
+                    exit = exit.With(setting, value);
+                else
+                    entry = entry.With(setting, value);
+            }
+            else
+            {
+                throw new CompilerCannotParseVerbParameters(source, allowed.Length == 0 ?
+                    $"'.proc' takes name, so '{word}' is one too many." :
+                    $"'{word}' isn't something '.proc' has after its name. It can have {string.Join(", ", state.Cpu.Settings.Select(i => string.Join(" or ", i.Values.Select(j => j.Word))))}, and any, then 'returns' and what they are after it.");
+            }
+
+            if (twice)
+                throw new CompilerCannotParseVerbParameters(source, $"'.proc' already has what '{word}' says.");
+
+            last = word;
+        }
+
+        if (last == "returns")
+            throw new CompilerCannotParseVerbParameters(source, $"'returns' needs what's different after it, eg 'returns {state.Cpu.Settings[0].Values[^1].Word}'.");
+
+        if (!any)
+            entry = entry.Or(CpuSettings.Default(state.Cpu.Settings));
+
+        return new RoutineSettings(entry, exit.Or(entry));
+    }
+
+    // .machine, which can only agree with what everything was told it's for. It can say which version of the machine though.
+    private void SetMachine(CompileState state, SourceFilePosition source, IMachine machine, string name)
+    {
+        var target = _project.Target;
+
+        if (machine.Name != target.Machine.Name)
+        {
+            if (target.FromSource)
+                throw new MachineAlreadySetException(source, target.Machine.Name, name);
+
+            throw new GeneralCompilerException(source, $"This is for the {name}, but it's being built for the {target.Machine.Name}. {target.HowToSet("machine", name)}");
+        }
+
+        if (_machineVersionSet || target.FromSource)
+            return;
+
+        _machineVersionSet = true;
+        if (machine.Version == target.Machine.Version)
+            return;
+
+        _project.Target = state.Target = target with { Machine = machine };
+        AddMachineNames(state);
+    }
+
+    private bool _machineVersionSet;
+
+    private void AddMachineNames(CompileState state)
+    {
+        var machine = _project.Target.Machine;
+
+        foreach (var kv in machine.Variables.Values)
         {
             state.Globals.SetValue(kv.Key, kv.Value.Value, kv.Value.VariableDataType, false, kv.Value.Length, kv.Value.Array);
         }
 
         // structs over the hardware, eg VERA:CTRL. They only add names: the flat ones above are unchanged, and the
         // code's own names hide them as they hide the flat ones.
-        if (_project.Machine is IMachineStructs machineStructs)
+        if (machine is IMachineStructs machineStructs)
         {
             foreach (var (definition, instance, address) in machineStructs.Structs)
             {
@@ -939,6 +1049,8 @@ public partial class Compiler
             state.Warnings.Add(new SegmentWithoutAddressWarning(file.OrderBy(s => s.StartAddress).First()));
         }
 
+        new CpuSettingChecks(state, _project.Target.Machine).Check();
+
         if (_project.CompileOptions.WarnOnBranchOverPage)
         {
             foreach (var proc in state.Segments.Values.SelectMany(p => p.DefaultProcedure.Values))
@@ -954,10 +1066,9 @@ public partial class Compiler
         {
             if (data is Line line)
             {
-                if (new[] { "BCC", "BCS", "BEQ", "BMI", "BNE", "BPL", "BVC", "BVS" }.Contains(line.OpCode.Code))
+                if (line.Operand is { } operand && line.AccessMode.Parameters is [{ Kind: ParameterKind.Relative }])
                 {
-                    var offset = (sbyte)line.Data[0];
-                    var destination = line.Address + line.Data.Length + offset;
+                    var destination = line.AccessMode.Values(operand, line.Address, line.Instruction.OpCode.Count)[0];
                     if (((line.Address + line.Data.Length) & 0xFF00) != (destination & 0xFF00))
                     {
                         state.Warnings.Add(new BranchOverPageWarning(line));
@@ -1332,24 +1443,39 @@ public partial class Compiler
 
     private void ParseAsm(string[] parts, SourceFilePosition source, CompileState state)
     {
-        if (_project.Machine == null)
-        {
-            _project.Machine = MachineFactory.GetMachine(Machine.CommanderX16);
-            InitFromMachine(state);
-        }
-
         var code = parts[0].ToLower();
+        int? size = null;
 
-        if (!_opCodes.ContainsKey(code))
+        // the size of the parameter, eg lda.w
+        if (code.Length > 2 && code[^2] == '.')
         {
-            throw new CompilerUnknownOpcode(source, $"Unknown opcode {parts[0]}");
+            size = code[^1] switch
+            {
+                'b' => 1,
+                'w' => 2,
+                'l' => 3,
+                _ => throw new CompilerUnknownOpcode(source, $"Unknown size '{code[^2..]}' on {parts[0]}, it can be .b, .w or .l for one, two or three bytes")
+            };
+            code = code[..^2];
         }
 
-        var opCode = _opCodes[code];
+        if (!state.Cpu.OpCodes.TryGetValue(code, out var opCode))
+        {
+            // it could be code for another CPU
+            var others = CpuFactory.All.Where(i => i.OpCodes.ContainsKey(code)).Select(i => i.Name).ToArray();
+            throw new CompilerUnknownOpcode(source, others.Length == 0 ?
+                $"Unknown opcode {parts[0]}" :
+                $"The {state.Cpu.Name} doesn't have '{code}', but the {string.Join(" and ", others)} {(others.Length == 1 ? "does" : "do")}. {_project.Target.HowToSet("cpu", others[0])}");
+        }
 
-        var toAdd = new Line(opCode, source, state.Procedure, _project.Machine.Cpu, state.Evaluator, state.Segment.Address, parts[1..], state);
+        var toAdd = new Line(opCode, source, state.Procedure, state.Cpu, state.Evaluator, state.Segment.Address, parts[1..], state, size);
 
         toAdd.ProcessParts(false);
+
+        CpuSettingChecks.CheckImmediate(toAdd, state);
+
+        if (!state.Cpu.FollowSettings(opCode, toAdd.Operand, state.Procedure.SettingsFor(state.Cpu)))
+            state.Warnings.Add(new UnknownCpuSettingWarning(source, code, toAdd.Params, state.Cpu.Settings));
 
         if (_project.CompileOptions.DisplayCode)
             toAdd.WriteToConsole(_logger);

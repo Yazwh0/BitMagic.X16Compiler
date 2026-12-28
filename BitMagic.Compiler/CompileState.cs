@@ -1,5 +1,6 @@
 ﻿using BitMagic.Common;
 using BitMagic.Compiler.Warnings;
+using BitMagic.Machines;
 using Newtonsoft.Json;
 using System.Collections.Generic;
 
@@ -53,6 +54,13 @@ public class CompileState
         lineNumber >= 0 && lineNumber < LineProcedures.Count ? LineProcedures[lineNumber] : null;
 
     public bool ZpParse { get; set; }
+
+    /// <summary>The machine and CPU the code is for. Null if it isn't from this compiler.</summary>
+    [JsonIgnore]
+    public Target Target { get; internal set; }
+
+    [JsonIgnore]
+    public ICpu Cpu => Target?.Cpu;
 
     // the struct being defined, between .struct and .endstruct
     [JsonIgnore]

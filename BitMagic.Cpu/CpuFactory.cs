@@ -1,29 +1,42 @@
-﻿using BitMagic.Common;
+using BitMagic.Common;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
-namespace BitMagic.Cpu
+namespace BitMagic.Cpu;
+
+public static class CpuFactory
 {
-    public enum Cpu
+    /// <summary>
+    /// Every CPU. To add one, describe it in its own file and put it here.
+    /// </summary>
+    public static IReadOnlyList<ICpu> All { get; } =
+    [
+        new WDC65c02(),
+        new WDC65c816(),
+        new CSG65ce02()
+    ];
+
+    public static string[] Names => All.Select(i => i.Name).ToArray();
+
+    /// <summary>
+    /// A CPU by its name, or by the number without who made it, eg 65c02. In any case.
+    /// </summary>
+    public static bool TryGetCpu(string? name, [NotNullWhen(true)] out ICpu? cpu)
     {
-        WDC65c02
+        name = name?.Trim();
+        cpu = string.IsNullOrEmpty(name) ? null :
+            All.FirstOrDefault(i => Same(i.Name, name)) ?? All.FirstOrDefault(i => Same(i.Name[i.Name.IndexOfAny("0123456789".ToCharArray())..], name));
+
+        return cpu != null;
+
+        static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static class CpuFactory
-    {
-        public static ICpu? GetCpu(string name)
-        {
-            var cpu = Enum.Parse<Cpu>(name);
-            return GetCpu(cpu);
-        }
-
-        public static ICpu? GetCpu(Cpu cpu) => cpu switch
-        {
-            Cpu.WDC65c02 => new WDC65c02(),
-            _ => null
-        };
-    }
+    /// <summary>
+    /// See TryGetCpu. Throws if there isn't one.
+    /// </summary>
+    public static ICpu GetCpu(string name) => TryGetCpu(name, out var cpu) ? cpu :
+        throw new ArgumentException($"Unknown CPU '{name}'. It can be {string.Join(", ", Names)}.");
 }

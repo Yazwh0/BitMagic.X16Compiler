@@ -1,5 +1,6 @@
 ﻿using BitMagic.Common;
 using BitMagic.Compiler.Files;
+using BitMagic.Machines;
 using Newtonsoft.Json;
 using System;
 using System.ComponentModel;
@@ -19,7 +20,10 @@ public class Project
     public Options Options { get; } = new Options();
     public CompileOptions CompileOptions { get; set; } = new CompileOptions();
 
-    public IMachine Machine { get; set; }
+    /// <summary>
+    /// The machine and CPU it's for. If it isn't set, the compiler works it out from the code's .machine and .cpu.
+    /// </summary>
+    public Target Target { get; set; }
 
     public TimeSpan LoadTime { get; set; }
     public TimeSpan PreProcessTime { get; set; }

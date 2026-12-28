@@ -3,6 +3,7 @@ using BitMagic.Compiler.CodingSeb;
 using BitMagic.Compiler.Cpu;
 using BitMagic.Compiler.Exceptions;
 using BitMagic.Compiler.Warnings;
+using BitMagic.Cpu;
 using CodingSeb.ExpressionEvaluator;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,7 +22,26 @@ public class Line : IOutputData
     public ICpuOpCode OpCode => _opCode;
 
     /// <summary>The addressing mode the operand compiled to, once it has.</summary>
-    public AccessMode AccessMode { get; private set; } = AccessMode.Implied;
+    public AccessMode AccessMode => Instruction?.Mode ?? AccessMode.Implied;
+
+    /// <summary>The instruction it compiled to, once it has.</summary>
+    public CpuInstruction Instruction { get; private set; }
+
+    /// <summary>The bytes of the parameter as a number, or null if it isn't known yet.</summary>
+    public int? Operand
+    {
+        get
+        {
+            if (Instruction == null || RequiresReval)
+                return null;
+
+            var value = 0;
+            for (var i = Data.Length - 1; i >= Instruction.OpCode.Count; i--)
+                value = (value << 8) | Data[i];
+
+            return value;
+        }
+    }
 
     public bool RequiresReval { get; internal set; }
     public List<string> RequiresRevalNames { get; } = new List<string>();
@@ -38,7 +58,19 @@ public class Line : IOutputData
     private readonly IExpressionEvaluator _expressionEvaluator;
     private readonly CompileState _state;
 
-    internal Line(ICpuOpCode opCode, SourceFilePosition source, Procedure proc, ICpu cpu, IExpressionEvaluator expressionEvaluator, int address, string[] parts, CompileState state)
+    // the bytes of the parameter, if the code gives it (lda.w)
+    private readonly int? _size;
+
+    /// <summary>The CPU's settings this line is compiled for.</summary>
+    public CpuSettings Settings { get; }
+
+    /// <summary>The CPU's settings before this line, where they're known.</summary>
+    public CpuSettings KnownSettings { get; }
+
+    /// <summary>The line gives the size of its parameter (lda.w).</summary>
+    internal bool HasSize => _size != null;
+
+    internal Line(ICpuOpCode opCode, SourceFilePosition source, Procedure proc, ICpu cpu, IExpressionEvaluator expressionEvaluator, int address, string[] parts, CompileState state, int? size = null)
     {
         _cpu = cpu;
         _expressionEvaluator = expressionEvaluator;
@@ -51,34 +83,11 @@ public class Line : IOutputData
         Source = source;
         _debugData = state.GetDebugData();
         _state = state;
-    }
+        _size = size;
 
-    private IEnumerable<byte> IntToByteArray(uint i)
-    {
-        byte toReturn;
-
-        if (_cpu.OpCodeBytes == 4)
-        {
-            toReturn = (byte)((i & 0xff000000) >> 24);
-
-            yield return toReturn;
-        }
-
-        if (_cpu.OpCodeBytes >= 3)
-        {
-            toReturn = (byte)((i & 0xff0000) >> 16);
-
-            yield return toReturn;
-        }
-
-        if (_cpu.OpCodeBytes >= 2)
-        {
-            toReturn = (byte)((i & 0xff00) >> 8);
-
-            yield return toReturn;
-        }
-
-        yield return (byte)(i & 0xff);
+        var settings = proc.SettingsFor(cpu);
+        Settings = settings.Compile;
+        KnownSettings = settings.Known;
     }
 
     /// <summary>
@@ -121,8 +130,6 @@ public class Line : IOutputData
 
     public void ProcessParts(bool finalParse)
     {
-        //var allPossible = _cpu.ParameterDefinitions.Where(i => i.Value.Valid(Params) && i.Value.HasTemplate).OrderBy(i => i.Value.Order).ToList();
-
         // check if the params have a label
         var thisParams = Params;
         List<string> labels = null;
@@ -140,14 +147,22 @@ public class Line : IOutputData
 
         thisParams = RemoveSpaces(thisParams);
 
-        // a mode whose syntax matched, but whose value didn't fit only because a name isn't known yet
-        ParametersDefinitionSingle unresolvedMode = null;
+        // one whose syntax matched, but whose value didn't fit only because a name isn't known yet
+        (CpuInstruction Instruction, int[] Sizes)? unresolved = null;
 
-        foreach (var i in _opCode.Modes.Where(i => _cpu.ParameterDefinitions.ContainsKey(i)).Select(i => _cpu.ParameterDefinitions[i]).OrderBy(i => i.Order))
+        var possible = _opCode.Instructions
+            .Select(i => (Instruction: i, Sizes: ParameterCompiler.Sizes(i.Mode, Settings, _size)))
+            .Where(i => i.Sizes != null)
+            .ToArray();
+
+        if (possible.Length == 0)
+            throw new CannotCompileException(this, $"'{_opCode.Code.ToLower()}' doesn't have a {_size} byte parameter on the {_cpu.Name}.");
+
+        foreach (var (instruction, sizes) in possible)
         {
             try
             {
-                var compileResult = i.Compile(thisParams, this, _opCode, _expressionEvaluator, Procedure.Variables, finalParse);
+                var compileResult = ParameterCompiler.Compile(instruction, sizes, thisParams, this, _expressionEvaluator, Procedure.Variables, finalParse);
                 if (compileResult.Data != null)
                 {
                     RequiresReval = compileResult.RequiresRecalc;
@@ -161,22 +176,20 @@ public class Line : IOutputData
                         throw new CannotCompileException(this, $"Unknown label within '{_toParse}'{Compiler.StructPointerHint(Regex.Matches(_toParse, @"[\w:]+").Select(m => m.Value), Procedure.Variables)}");
                     }
 
-                    SetData(i.AccessMode, compileResult.Data, labels);
+                    SetData(instruction, compileResult.Data, labels);
 
                     if (!RequiresReval)
-                        CheckVram(thisParams, i.AccessMode);
+                        CheckVram(thisParams, instruction.Mode);
 
                     // once every name is known, which for most lines is the first pass: only lines that aren't get a final one
-                    if (!RequiresReval && i.AccessMode == AccessMode.Immediate)
+                    if (!RequiresReval && instruction.Mode.IsImmediate && compileResult.Data.Length == 1)
                         WarnImmediateVariables(thisParams);
 
                     return;
                 }
 
-                // Compile only evaluates when the syntax matches, so the flag is for this mode's value
-                if (!finalParse && unresolvedMode == null && i is ParametersDefinitionSingle single && single.Valid(thisParams) &&
-                    _expressionEvaluator is ExpressionEvaluator { LastRequiresReval: true })
-                    unresolvedMode = single;
+                if (!finalParse && compileResult.RequiresRecalc)
+                    unresolved ??= (instruction, sizes);
             }
             catch (BranchOutOfRangeException ex)
             {
@@ -191,10 +204,10 @@ public class Line : IOutputData
         // On an early pass a name that isn't known yet is a two byte placeholder, so a mode that only takes a byte
         // (#x, (x),y, ...) rejects it, and with no wider mode for that syntax nothing compiled. The syntax fixes the
         // size, so use that mode with a placeholder and let the final pass work out the value, or say why it can't.
-        if (unresolvedMode != null)
+        if (unresolved is { } placeholder)
         {
             RequiresReval = true;
-            SetData(unresolvedMode.AccessMode, new byte[ParameterBytes(unresolvedMode.ParameterSize)], labels);
+            SetData(placeholder.Instruction, new byte[placeholder.Sizes.Sum()], labels);
             return;
         }
 
@@ -207,6 +220,29 @@ public class Line : IOutputData
         if (variable != null)
             throw new CannotCompileException(this, $"'{name}' is a variable at ${variable.Value:X4}, so '{thisParams}' is its address, which doesn't fit in a byte. " +
                 $"Use '{_opCode.Code.ToLower()} {name}' for its value, or '#<{name}' for the address's low byte.");
+
+        // too big for how the CPU is set here, but not for how it could be
+        foreach (var (instruction, sizes) in possible)
+        {
+            if (_size != null || !instruction.Mode.IsImmediate || instruction.Mode.Parameters[0] is not { SizedBy: { } setting } parameter ||
+                !ParameterCompiler.Matches(instruction.Mode, thisParams))
+                continue;
+
+            var bigger = setting.Values.Where((_, i) => parameter.Sizes[i] > sizes[0]).FirstOrDefault();
+            if (bigger != null)
+                throw new CannotCompileException(this, $"'{thisParams}' doesn't fit in {(sizes[0] == 1 ? "a byte" : $"{sizes[0]} bytes")}, and {setting.Name} is {setting.Values[Settings[setting] ?? 0].Text} here. " +
+                    $"Put '{bigger.Code}' or '.{bigger.Word}' before it if it's {bigger.Text}. A .proc starts with it at {setting.Values[0].Text} unless it says otherwise.");
+        }
+
+        // written in a way this CPU doesn't have, but another does. eg lda [$12]
+        if (!_opCode.Instructions.Any(i => ParameterCompiler.Matches(i.Mode, thisParams)))
+        {
+            var other = CpuFactory.All.FirstOrDefault(i => i.OpCodes.TryGetValue(_opCode.Code.ToLowerInvariant(), out var opCode) &&
+                opCode.Instructions.Any(j => ParameterCompiler.Matches(j.Mode, thisParams)));
+
+            if (other != null)
+                throw new CannotCompileException(this, $"The {_cpu.Name} doesn't have '{_opCode.Code.ToLower()} {_original}', but the {other.Name} does. {_state.Target.HowToSet("cpu", other.Name)}");
+        }
 
         // a VRAM address is usually too big for any mode, so say that rather than just that it didn't compile
         if (!thisParams.StartsWith('#'))
@@ -238,7 +274,7 @@ public class Line : IOutputData
     // or '>', in an immediate, or in an expression for VERA's address registers.
     private void CheckVram(string operand, AccessMode mode)
     {
-        if (mode == AccessMode.Immediate)
+        if (mode.IsImmediate)
             return;
 
         foreach (Match match in _operandNames.Matches(operand))
@@ -266,21 +302,13 @@ public class Line : IOutputData
         }
     }
 
-    private static int ParameterBytes(ParameterSize size) => size switch
-    {
-        ParameterSize.Bit8 => 1,
-        ParameterSize.Bit16 => 2,
-        ParameterSize.Bit32 => 4,
-        _ => 0
-    };
-
     // The opcode plus its operand, and any inline labels on the operand.
-    private void SetData(AccessMode accessMode, byte[] operand, List<string> labels)
+    private void SetData(CpuInstruction instruction, byte[] operand, List<string> labels)
     {
         var currentLength = Data.Length;
 
-        AccessMode = accessMode;
-        Data = IntToByteArray(_opCode.GetOpCode(accessMode)).Concat(operand).ToArray();
+        Instruction = instruction;
+        Data = instruction.OpCode.Concat(operand).ToArray();
         DebugData = new uint[Data.Length];
         DebugData[0] = _debugData;
         for (var j = 1; j < Data.Length; j++)
@@ -292,8 +320,10 @@ public class Line : IOutputData
         if (labels == null)
             return;
 
-        if (Data.Length <= 1)
+        if (operand.Length == 0)
             throw new LabelOutOfBoundsException(this, "Cannot apply inline labels to a opcode that doesn't have parameters.");
+
+        var operandAddress = Address + instruction.OpCode.Count;
 
         foreach (var l in labels.Select(l => l.Trim()))
         {
@@ -304,20 +334,19 @@ public class Line : IOutputData
 
             if (l.StartsWith('<'))
             {
-                _state.Procedure.Variables.SetValue(l[1..], Address + 1, VariableDataType.Byte, false, position: Source, operandLabel: true);
+                _state.Procedure.Variables.SetValue(l[1..], operandAddress, VariableDataType.Byte, false, position: Source, operandLabel: true);
             }
             else if (l.StartsWith('>'))
             {
-                // Data includes the opcode, so a two byte operand is a length of 3
-                if (Data.Length < 3)
+                if (operand.Length < 2)
                     throw new LabelOutOfBoundsException(this, "Cannot use '>' to define a inline label for a opcode that takes a byte.");
 
-                _state.Procedure.Variables.SetValue(l[1..], Address + 2, VariableDataType.Byte, false, position: Source, operandLabel: true);
+                _state.Procedure.Variables.SetValue(l[1..], operandAddress + 1, VariableDataType.Byte, false, position: Source, operandLabel: true);
             }
             else
             {
-                var destType = Data.Length <= 2 ? VariableDataType.Byte : VariableDataType.Ushort;
-                _state.Procedure.Variables.SetValue(l, Address + 1, destType, false, position: Source, operandLabel: true);
+                var destType = operand.Length == 1 ? VariableDataType.Byte : VariableDataType.Ushort;
+                _state.Procedure.Variables.SetValue(l, operandAddress, destType, false, position: Source, operandLabel: true);
             }
         }
     }

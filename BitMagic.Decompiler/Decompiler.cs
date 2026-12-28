@@ -4,12 +4,20 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using static BitMagic.Decompiler.Addressing;
 
 namespace BitMagic.Decompiler;
 
 public class Decompiler
 {
+    private readonly ICpu _cpu;
+    private readonly int _maxInstructionLength;
+
+    public Decompiler(ICpu cpu)
+    {
+        _cpu = cpu;
+        _maxInstructionLength = cpu.Instructions.Max(i => i.Length);
+    }
+
     /// <summary>
     /// Decompile data, using the symbols passed.
     /// </summary>
@@ -50,56 +58,40 @@ public class Decompiler
                 lineNumber++;
             }
 
-            var maxLen = 3;
-            if (symbols.ContainsKey(debuggerAddress + 1))
-                maxLen = 1;
-            else if (symbols.ContainsKey(debuggerAddress + 2))
-                maxLen = 2;
+            var maxLen = 1;
+            while (maxLen < _maxInstructionLength && !symbols.ContainsKey(debuggerAddress + maxLen))
+                maxLen++;
 
             maxLen = Math.Min(maxLen, maxAddress - address);
 
             var instruction = GetValidInstruction(data, idx, maxLen);
 
-            var values = Addressing.GetModeValue(instruction.AddressMode, instruction.Parameter, address);
+            var (mode, opCodeLength) = (instruction.Definition?.Mode ?? AccessMode.Implied, instruction.Definition?.OpCode.Count ?? 1);
+            var values = mode.Values(instruction.Parameter, address, opCodeLength);
 
-            if (values.Value >= 0xc000)
-                values.Value += bankAddress;
+            // the parameters as they're written, with the names of any that have one
+            var texts = values.Select((value, i) => mode.ValueText(i, value)).ToArray();
+            var includeComment = false;
 
-            if (values.ValueB >= 0xc000)
-                values.ValueB += bankAddress;
+            for (var i = 0; i < values.Count && mode.HasAddress; i++)
+            {
+                var symbolAddress = values[i] >= 0xc000 ? values[i] + bankAddress : values[i];
 
-            string parameterSymbolB;
-            bool includeComment = false;
-            if (symbols.ContainsKey(values.Value))
-            {
-                parameterSymbol = symbols[values.Value];
-                includeComment = true;
+                if (symbols.TryGetValue(symbolAddress, out var name) || additionalSymbols?.TryGetValue(symbolAddress, out name) == true)
+                {
+                    texts[i] = name!;
+                    includeComment = true;
+                }
             }
-            else if (additionalSymbols != null && additionalSymbols.ContainsKey(values.Value))
-            {
-                parameterSymbol = additionalSymbols[values.Value];
-                includeComment = true;
-            }
-            else
-                parameterSymbol = Addressing.GetPrimaryValue(instruction.AddressMode, instruction.Parameter, address);
-
-            if (symbols.ContainsKey(values.ValueB))
-            {
-                parameterSymbolB = symbols[values.ValueB];
-                includeComment = true;
-            }
-            else if (additionalSymbols != null && additionalSymbols.ContainsKey(values.ValueB))
-            {
-                parameterSymbolB = additionalSymbols[values.ValueB];
-                includeComment = true;
-            }
-            else
-                parameterSymbolB = Addressing.GetSecondaryValue(instruction.AddressMode, instruction.Parameter, address);
 
             item.LineNumber = lineNumber;
-            if (instruction.Valid)
+            if (instruction.Definition != null)
             {
-                item.Instruction = GetDisassemblyDisplay(instruction.OpCode, instruction.AddressMode, instruction.Parameter, parameterSymbol, parameterSymbolB, address, includeComment);
+                item.Instruction = $"/* ${address:X4} */ {instruction.Definition.Code.ToLower()} {mode.Text(texts)}";
+
+                // with the names, so what they are is in a comment
+                if (includeComment)
+                    item.Instruction = item.Instruction.PadRight(55) + " ; " + mode.Text(instruction.Parameter, address, opCodeLength);
             }
             else
             {
@@ -113,82 +105,47 @@ public class Decompiler
             address += instruction.IndexChange;
             lineNumber++;
 
-            switch (item.Data[0])
+            // a gap after anything that doesn't carry on to the next instruction
+            if (_cpu.GetInstruction(item.Data)?.Flow is InstructionFlow.Jump or InstructionFlow.Return or InstructionFlow.InterruptReturn or InstructionFlow.Stop)
             {
-                case 0x4c:
-                case 0x6c:
-                case 0x7c:
-                case 0x40:
-                case 0x60:
-                case 0xdb:
-                    var blankLine = new DissasemblyItem()
-                    {
-                        LineNumber = lineNumber,
-                        Instruction = ""
-                    };
-                    toReturn.Items.Add(lineNumber, blankLine);
-                    lineNumber++;
-                    break;
+                var blankLine = new DissasemblyItem()
+                {
+                    LineNumber = lineNumber,
+                    Instruction = ""
+                };
+                toReturn.Items.Add(lineNumber, blankLine);
+                lineNumber++;
             }
-
         }
 
         toReturn.LastAddress = address + bankAddress;
         return toReturn;
     }
 
-    private (bool Valid, string OpCode, AddressMode AddressMode, int Parameter, byte[] Data, int IndexChange) GetValidInstruction(Span<byte> data, int index, int maxLen)
+    // Definition is null if it's data
+    private (CpuInstruction? Definition, int Parameter, byte[] Data, int IndexChange) GetValidInstruction(Span<byte> data, int index, int maxLen)
     {
-        var opCode = OpCodes.GetOpcode(data[index]);
-        maxLen = Math.Min(maxLen, data.Length - index);
+        var instruction = _cpu.GetInstruction(data[index..]);
 
-        if (string.IsNullOrWhiteSpace(opCode.OpCode))
-            return (false, "", AddressMode.Implied, 0, new byte[] { data[index] }, 1);
+        if (instruction == null)
+            return (null, 0, new byte[] { data[index] }, 1);
 
-        var instructionLength = Addressing.GetInstructionLenth(opCode.AddressMode);
+        var available = Math.Min(maxLen, data.Length - index);
 
-        var instructionData = Math.Min(maxLen, instructionLength) switch
+        if (instruction.Length > available)
         {
-            1 => new byte[] { data[index] },
-            2 => new byte[] { data[index], data[index + 1] },
-            3 => new byte[] { data[index], data[index + 1], data[index + 2] },
-            _ => new byte[] { data[index] },
-        };
-
-        if (index + instructionLength > data.Length)
-        {
-            return (false, "", AddressMode.Implied, 0, instructionData, instructionData.Length);
+            // cut off by a symbol or the end, so it's data
+            var partial = data.Slice(index, Math.Max(available, 1)).ToArray();
+            return (null, 0, partial, partial.Length);
         }
 
+        var instructionData = data.Slice(index, instruction.Length).ToArray();
 
-        if (instructionLength > maxLen)
-        {
-            return (false, "", AddressMode.Implied, data[index], instructionData, instructionData.Length);
-        }
+        var parameter = 0;
+        for (var i = instruction.Length - 1; i >= instruction.OpCode.Count; i--)
+            parameter = (parameter << 8) + instructionData[i];
 
-        var parameter = instructionLength switch
-        {
-            2 => instructionData[1],
-            3 => instructionData[1] + (instructionData[2] << 8),
-            _ => 0
-        };
-
-        return (true, opCode.OpCode, opCode.AddressMode, parameter, instructionData, instructionData.Length);
-    }
-
-    private string GetDisassemblyDisplay(string opCode, AddressMode addressMode, int parameter, string symbol, string symbolB, int address, bool includeComment)
-    {
-        opCode = opCode.ToLower();
-
-        if (addressMode == AddressMode.Implied || addressMode == AddressMode.Accumulator || addressMode == AddressMode.Immediate || string.IsNullOrWhiteSpace(symbol))
-        {
-            return $"/* ${address:X4} */ {opCode} {Addressing.GetModeText(addressMode, parameter, address)}";
-        }
-
-        var baseString = $"/* ${address:X4} */ {opCode} {Addressing.GetModeSymbol(addressMode, symbol, symbolB)}";
-
-        return (includeComment ?
-            baseString.PadRight(55) + " ; " + Addressing.GetModeText(addressMode, parameter, address) : baseString);
+        return (instruction, parameter, instructionData, instruction.Length);
     }
 }
 
