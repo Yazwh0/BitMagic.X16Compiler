@@ -14,5 +14,5 @@ public class CpuSettingWarning : CompilerWarning
         Message = message;
     }
 
-    public override string ToString() => $"{Message} On line {Source.LineNumber} in file '{Source.Name}'.";
+    public override string ToString() => $"{Message} On {Source.Where()}.";
 }

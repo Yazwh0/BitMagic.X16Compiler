@@ -6,16 +6,14 @@ namespace BitMagic.Compiler.Warnings;
 // that's a warning so existing code keeps building.
 public class LabelAccessWarning : CompilerWarning
 {
-    public int LineNumber { get; }
-    public string FileName { get; }
+    public SourceFilePosition? Source { get; }
     public string Message { get; }
 
-    public LabelAccessWarning(SourceFilePosition source, string message)
+    public LabelAccessWarning(SourceFilePosition? source, string message)
     {
-        LineNumber = source?.LineNumber ?? 0;
-        FileName = source?.Name ?? "";
+        Source = source;
         Message = message;
     }
 
-    public override string ToString() => $"{Message} On line {LineNumber} in file '{FileName}'.";
+    public override string ToString() => $"{Message} On {(Source ?? new SourceFilePosition()).Where()}.";
 }

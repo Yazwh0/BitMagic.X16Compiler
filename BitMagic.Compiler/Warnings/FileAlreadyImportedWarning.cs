@@ -4,15 +4,13 @@ namespace BitMagic.Compiler.Warnings
 {
     public class FileAlreadyImportedWarning : CompilerWarning
     {
-        public int LineNumber { get; }
-        public string FileName { get; }
+        public SourceFilePosition Source { get; }
         public string ImportName { get; }
         public FileAlreadyImportedWarning(SourceFilePosition source, string importName)
         {
-            LineNumber = source.LineNumber;
-            FileName = source.Name;
+            Source = source;
             ImportName = importName;
         }
-        public override string ToString() => $"Already imported '{ImportName}' import is ignored, on line {LineNumber} in file '{FileName}'.";
+        public override string ToString() => $"Already imported '{ImportName}' import is ignored, on {Source.Where()}.";
     }
 }

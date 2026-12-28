@@ -23,5 +23,5 @@ public class UnknownCpuSettingWarning : CompilerWarning
 
     public override string ToString() =>
         $"'{OpCode} {Operand}' changes {string.Join(" or ", _settings.Select(i => i.Name))}, but its value isn't known yet, so what follows is compiled as if it didn't. " +
-        $"Say what they are after it with {string.Join(", ", _settings.SelectMany(i => i.Values).Select(i => "." + i.Word))}. On line {Source.LineNumber} in file '{Source.Name}'.";
+        $"Say what they are after it with {string.Join(", ", _settings.SelectMany(i => i.Values).Select(i => "." + i.Word))}. On {Source.Where()}.";
 }

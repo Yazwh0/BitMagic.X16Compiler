@@ -14,7 +14,7 @@ public class SegmentWithoutAddressWarning : CompilerWarning
     public override string ToString()
     {
         var from = string.IsNullOrWhiteSpace(Segment.ContinuedFrom) ? "" : $", where '{Segment.ContinuedFrom}' ended";
-        var where = Segment.Defined == null ? "" : $" Line {Segment.Defined.LineNumber} in file '{Segment.Defined.Name}'.";
+        var where = Segment.Defined == null ? "" : $" Defined on {Segment.Defined.Where()}.";
 
         return $"Segment '{Segment.Name}' has no address, so '{Segment.Filename}' is compiled for ${Segment.StartAddress:X4}{from}. " +
             $"It only works loaded there: give the segment an address.{where}";

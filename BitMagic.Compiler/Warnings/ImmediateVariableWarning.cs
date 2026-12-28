@@ -23,5 +23,5 @@ public class ImmediateVariableWarning : CompilerWarning
 
     public override string ToString() =>
         $"'{Name}' is a variable at ${Address:X2}, so '{Operand}' is its address, not its value. Use '{OpCode} {Name}' for the value, " +
-        $"or '#<{Name}' if you want the address. On line {Source.LineNumber} in file '{Source.Name}'.";
+        $"or '#<{Name}' if you want the address. On {Source.Where()}.";
 }
