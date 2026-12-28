@@ -69,6 +69,11 @@ public sealed class WDC65c816 : CpuDefinition
 
     public override IReadOnlyList<CpuSetting> Settings { get; } = [_accumulator, _index];
 
+    // M and X, which are both set in emulation mode
+    public override CpuSettings SettingsFromFlags(byte flags) => CpuSettings.Default(Settings)
+        .With(_accumulator, (flags & 0x20) == 0 ? 1 : 0)
+        .With(_index, (flags & 0x10) == 0 ? 1 : 0);
+
     public override bool FollowSettings(ICpuOpCode opCode, int? operand, CpuSettingsState state)
     {
         switch (opCode.Code)
