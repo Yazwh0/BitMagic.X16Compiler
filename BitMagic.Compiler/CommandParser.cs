@@ -31,14 +31,26 @@ internal class CommandParser
     }
 
     /// <param name="allowVisibility">The verb takes `public` or `private` as its first word, passed on as dict["visibility"].</param>
-    public CommandParser WithParameters(string verb, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, IList<string> defaultNames = null, bool allowVisibility = false)
+    /// <param name="rest">What's after the parameters is passed on as this, rather than being too many.</param>
+    public CommandParser WithParameters(string verb, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, IList<string> defaultNames = null, bool allowVisibility = false, string rest = null)
     {
         _parameterNames[verb] = defaultNames ?? [];
         _lineProcessor.Add(verb, (p, s, r) =>
         {
-            var withVisibility = WithVisibility(action, r, allowVisibility, out var rest);
-            ProcesParameters(verb, rest, p, s, withVisibility, defaultNames ?? []);
+            var withVisibility = WithVisibility(action, r, allowVisibility, out var parameters);
+            ProcesParameters(verb, parameters, p, s, withVisibility, defaultNames ?? [], rest);
         });
+        return this;
+    }
+
+    /// <summary>
+    /// Verbs without parameters that do the same sort of thing. The action has the word, without its dot.
+    /// </summary>
+    public CommandParser WithDirectives(IEnumerable<string> words, Action<string, CompileState, SourceFilePosition> action)
+    {
+        foreach (var word in words)
+            WithParameters("." + word, (_, state, source) => action(word, state, source));
+
         return this;
     }
 
@@ -249,7 +261,7 @@ internal class CommandParser
     /// Values are in the verb's order, '_' skips one, and 'name=value' (or 'name:value') gives one by name.
     /// </summary>
     /// <exception cref="CompilerCannotParseVerbParameters"></exception>
-    private static void ProcesParameters(string verb, string rawParams, SourceFilePosition source, CompileState state, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, IList<string> names)
+    private static void ProcesParameters(string verb, string rawParams, SourceFilePosition source, CompileState state, Action<IDictionary<string, string>, CompileState, SourceFilePosition> action, IList<string> names, string rest)
     {
         var parameters = new Dictionary<string, string>();
         var position = 0;
@@ -272,6 +284,12 @@ internal class CommandParser
 
                 if (names.Count == 0)
                     throw new CompilerCannotParseVerbParameters(source, $"'{verb}' doesn't take any parameters, but has '{token}'.");
+
+                if (rest != null && (position >= names.Count || parameters.ContainsKey(names[position])))
+                {
+                    parameters[rest] = parameters.TryGetValue(rest, out var before) ? $"{before} {value}" : value;
+                    continue;
+                }
 
                 if (position >= names.Count)
                     throw new CompilerCannotParseVerbParameters(source, $"'{verb}' takes {string.Join(", ", names)}, so '{token}' is one too many.");

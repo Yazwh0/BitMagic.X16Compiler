@@ -31,6 +31,22 @@ public class Procedure : IScope
     [JsonIgnore]
     public bool HasEntry { get; set; }
 
+    // The CPU's settings it's called with and returns with. From the .proc, so null if it isn't one.
+    [JsonIgnore]
+    public RoutineSettings Routine { get; private set; }
+
+    private CpuSettingsState _settings;
+
+    // The CPU's settings where the code has got to. A procedure starts with its own whatever was before it, as it could be
+    // called from anywhere.
+    internal CpuSettingsState SettingsFor(ICpu cpu) => _settings ??= new CpuSettingsState(CpuSettings.Default(cpu.Settings));
+
+    internal void StartRoutine(RoutineSettings routine)
+    {
+        Routine ??= routine;
+        _settings = new CpuSettingsState(Routine.Entry);
+    }
+
     [JsonProperty]
     public int? StartAddress => Data.FirstOrDefault()?.Address ?? null;
     public int? EndAddress {

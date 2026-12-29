@@ -1,4 +1,5 @@
 ﻿using BitMagic.Common;
+using BitMagic.Cpu;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -24,6 +25,9 @@ public enum Machine
 
 public static class MachineFactory
 {
+    public static bool TryParse(string name, out Machine machine) =>
+        Enum.TryParse(name, out machine) && Enum.IsDefined(machine);
+
     public static IMachine? GetMachine(string name)
     {
         var machine = Enum.Parse<Machine>(name);
@@ -49,28 +53,19 @@ public static class MachineFactory
     };
 }
 
+/// <summary>
+/// Just a CPU, so there are no names for any hardware.
+/// </summary>
 public class NoMachine : IMachine
 {
     public string Name => "NoMachine";
 
     public int Version => 0;
 
-    public ICpu Cpu { get; set; } = new NoCpu();
-    ICpu IMachine.Cpu => Cpu;
+    public ICpu Cpu => CpuFactory.GetCpu("WDC65c02");
 
     private IVariables _variables = new NoVariables();
     IVariables IMachine.Variables => _variables;
-}
-
-public class NoCpu : ICpu
-{
-    public string Name => "NoCpu";
-
-    public IEnumerable<ICpuOpCode> OpCodes => Array.Empty<ICpuOpCode>();
-
-    public IReadOnlyDictionary<AccessMode, IParametersDefinition> ParameterDefinitions => throw new NotImplementedException();
-
-    public int OpCodeBytes => 1;
 }
 
 internal class NoVariables : IVariables

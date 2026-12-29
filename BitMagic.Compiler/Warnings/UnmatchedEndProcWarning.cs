@@ -4,25 +4,21 @@ namespace BitMagic.Compiler.Warnings
 {
     public class UnmatchedEndProcWarning : CompilerWarning
     {
-        public int LineNumber { get; }
-        public string FileName { get; }
+        public SourceFilePosition Source { get; }
         public UnmatchedEndProcWarning(SourceFilePosition source)
         {
-            LineNumber = source.LineNumber;
-            FileName = source.Name;
+            Source = source;
         }
-        public override string ToString() => $"Unmatched endproc on line {LineNumber} in file '{FileName}'.";
+        public override string ToString() => $"Unmatched endproc on {Source.Where()}.";
     }
 
     public class EndProcOnAnonymousWarning : CompilerWarning
     {
-        public int LineNumber { get; }
-        public string FileName { get; }
+        public SourceFilePosition Source { get; }
         public EndProcOnAnonymousWarning(SourceFilePosition source)
         {
-            LineNumber = source.LineNumber;
-            FileName = source.Name;
+            Source = source;
         }
-        public override string ToString() => $"Endproc trying to end system scope block. Too many endprocs? on line {LineNumber} in file '{FileName}'.";
+        public override string ToString() => $"Endproc trying to end system scope block. Too many endprocs? on {Source.Where()}.";
     }
 }

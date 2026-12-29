@@ -11,10 +11,14 @@ public class CommanderX16R38 : IMachine
 
     public string Name => "CommanderX16";
     public int Version => 38;
-    ICpu IMachine.Cpu => new WDC65c02();
+    ICpu IMachine.Cpu => CpuFactory.GetCpu("WDC65c02");
 
     private readonly CommanderX16R38Defaults _defaultVariables = new();
     public IVariables Variables => _defaultVariables;
+
+    // it only has 16 address lines
+    public bool IgnoresAddressBank => true;
+    public RoutineSettings? GetRoutineSettings(ICpu cpu, int address) => CommanderX16Kernal.GetRoutineSettings(cpu, address);
     public bool Initialised { get; private set; } = false;
 }
 
